@@ -1476,6 +1476,7 @@ export function StudioWorkspace() {
           mobileMenuOpen={mobileMenuOpen}
           onOpenMobileMenu={openMobileMenu}
           menuTriggerRef={menuTriggerRef}
+          onFetchUrl={fetchPreview}
           onOpenExport={() => setExportOpen(true)}
           onToggleTheme={handleToggleTheme}
           onRandomize={handleRandomize}

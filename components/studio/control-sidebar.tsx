@@ -238,13 +238,13 @@ export function ControlSidebar({
       <div className="flex min-h-0 flex-1 flex-col lg:rounded-2xl lg:border lg:border-border/80 lg:bg-card lg:shadow-sm">
         <ScrollArea className="min-h-0 flex-1">
           <div className="space-y-4 p-3.5">
-            {/* URL Input Row matching uploaded mockup */}
+            {/* URL Input Row matching uploaded mockup (desktop sidebar; on mobile it sits outside the navbar) */}
             <form
               onSubmit={(e) => {
                 e.preventDefault()
                 onFetchUrl()
               }}
-              className="flex items-center gap-2"
+              className="hidden items-center gap-2 lg:flex"
             >
               <Tooltip>
                 <TooltipTrigger
