@@ -2,13 +2,13 @@
 
 import * as React from "react"
 import {
+  IconAdjustmentsHorizontal,
   IconArrowBackUp,
   IconArrowForwardUp,
   IconCheck,
   IconChevronDown,
   IconDice5,
   IconDownload,
-  IconLayoutSidebarLeftExpand,
   IconLink,
   IconMoon,
   IconPlus,
@@ -36,6 +36,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
+import { Spinner } from "@/components/ui/spinner"
 import {
   Tooltip,
   TooltipContent,
@@ -57,6 +58,7 @@ export function PreviewStage({
   mobileMenuOpen = false,
   onOpenMobileMenu,
   menuTriggerRef,
+  onFetchUrl,
   onOpenExport,
   onToggleTheme,
   onRandomize,
@@ -82,6 +84,7 @@ export function PreviewStage({
   mobileMenuOpen?: boolean
   onOpenMobileMenu?: () => void
   menuTriggerRef?: React.RefObject<HTMLButtonElement | null>
+  onFetchUrl?: (urlOverride?: string) => void
   onOpenExport?: () => void
   onToggleTheme: () => void
   onRandomize: () => void
@@ -340,46 +343,27 @@ export function PreviewStage({
       )}
 
       {/* Top Studio Header Bar */}
-      <header className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2">
-          {onOpenMobileMenu && (
-            <Button
-              ref={menuTriggerRef}
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={onOpenMobileMenu}
-              aria-label="Open studio controls sidebar"
-              aria-expanded={mobileMenuOpen}
-              aria-controls={drawerId}
-              className="h-9 gap-1.5 rounded-xl border-border/80 bg-card/90 px-2.5 text-xs font-medium shadow-2xs backdrop-blur-md lg:hidden [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
-            >
-              <IconLayoutSidebarLeftExpand
-                className="size-4 shrink-0"
-                aria-hidden="true"
-              />
-              <span className="hidden sm:inline">Controls</span>
-            </Button>
-          )}
+      <div className="flex flex-col gap-2">
+        <header className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <div className="flex shrink-0 items-center gap-2 rounded-xl border border-border/80 bg-card/90 px-2.5 py-1.5 shadow-2xs backdrop-blur-md sm:px-3">
+              <span className="flex size-6 items-center justify-center rounded-lg bg-primary text-primary-foreground shadow-2xs">
+                <IconLink className="size-3.5" stroke={2.2} aria-hidden="true" />
+              </span>
+              <span className="font-heading text-sm font-semibold tracking-tight">
+                PrettyLink
+              </span>
+            </div>
 
-          <div className="flex shrink-0 items-center gap-2 rounded-xl border border-border/80 bg-card/90 px-2.5 py-1.5 shadow-2xs backdrop-blur-md sm:px-3">
-            <span className="flex size-6 items-center justify-center rounded-lg bg-primary text-primary-foreground shadow-2xs">
-              <IconLink className="size-3.5" stroke={2.2} aria-hidden="true" />
-            </span>
-            <span className="font-heading text-sm font-semibold tracking-tight">
-              PrettyLink
-            </span>
+            <Badge
+              variant="outline"
+              className="hidden max-w-[220px] truncate bg-card/80 font-mono text-[11px] text-muted-foreground lg:inline-flex xl:max-w-[300px]"
+            >
+              {formatDisplayUrl(state.url)} · {width}×{height}
+            </Badge>
           </div>
 
-          <Badge
-            variant="outline"
-            className="hidden max-w-[220px] truncate bg-card/80 font-mono text-[11px] text-muted-foreground md:inline-flex xl:max-w-[300px]"
-          >
-            {formatDisplayUrl(state.url)} · {width}×{height}
-          </Badge>
-        </div>
-
-        <div className="flex items-center gap-1 rounded-xl border border-border/80 bg-card/90 p-1 shadow-2xs backdrop-blur-md">
+          <div className="flex items-center gap-1 rounded-xl border border-border/80 bg-card/90 p-1 shadow-2xs backdrop-blur-md">
           {(onUndo || onRedo) && (
             <>
               <Tooltip>
@@ -540,7 +524,63 @@ export function PreviewStage({
             </TooltipContent>
           </Tooltip>
         </div>
-      </header>
+        </header>
+
+        {/* Mobile Search Link Bar + Filter/Settings Menu Button (outside navbar) */}
+        <div className="flex items-center gap-2 lg:hidden">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              onFetchUrl?.()
+            }}
+            className="flex min-w-0 flex-1 items-center gap-1.5 rounded-xl border border-border/80 bg-card/90 p-1 shadow-2xs backdrop-blur-md"
+          >
+            <Button
+              type="submit"
+              variant="secondary"
+              size="icon-sm"
+              disabled={isFetching}
+              aria-label="Fetch link preview"
+              className="size-9 shrink-0 rounded-lg border border-border/70 bg-background/70"
+            >
+              {isFetching ? (
+                <Spinner />
+              ) : (
+                <IconLink className="size-4" aria-hidden="true" />
+              )}
+            </Button>
+
+            <Input
+              value={state.url}
+              onChange={(e) => onChange?.({ url: e.target.value })}
+              placeholder={
+                state.mode === "web" ? "www.lerhem.space" : "x.com/lerhem"
+              }
+              className="h-9 min-w-0 flex-1 border-0 bg-transparent px-2 text-sm shadow-none focus-visible:ring-0"
+              aria-label="Target website or social URL"
+            />
+          </form>
+
+          {onOpenMobileMenu && (
+            <Button
+              ref={menuTriggerRef}
+              type="button"
+              variant="outline"
+              onClick={onOpenMobileMenu}
+              aria-label="Open studio settings and filters"
+              aria-expanded={mobileMenuOpen}
+              aria-controls={drawerId}
+              className="h-11 shrink-0 gap-1.5 rounded-xl border-border/80 bg-card/90 px-3 text-xs font-medium shadow-2xs backdrop-blur-md [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
+            >
+              <IconAdjustmentsHorizontal
+                className="size-4 shrink-0"
+                aria-hidden="true"
+              />
+              <span className="hidden sm:inline">Settings</span>
+            </Button>
+          )}
+        </div>
+      </div>
 
       {/* Center Stage Artwork */}
       <div className="relative my-2 flex min-h-0 flex-1 items-center justify-center p-1 sm:my-3 sm:p-4 lg:p-6">
