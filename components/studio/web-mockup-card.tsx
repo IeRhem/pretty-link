@@ -14,7 +14,17 @@ import {
   IconX,
 } from "@tabler/icons-react"
 import { QrCodeSvg } from "@/components/studio/qr-code-svg"
+import {
+  computeAutoScrollDurationSec,
+  computeScrollProgress,
+} from "@/lib/motion-utils"
 import { getFontStyleCssFamily } from "@/lib/presets"
+import {
+  computeTrimmedRecordingDurationSec,
+  fetchScrollRecording,
+  selectRecordedFrameIndex,
+  type ClientScrollRecording,
+} from "@/lib/scroll-recording-client"
 import type { StudioState } from "@/lib/studio-types"
 import { formatDisplayUrl, normalizeUrl, validatePublicUrl } from "@/lib/url-utils"
 import { cn } from "@/lib/utils"
@@ -610,21 +620,134 @@ export function PosterOverlays({
   )
 }
 
+function RecordedScrollCanvas({
+  recording,
+  frameIndex,
+  className,
+}: {
+  recording: ClientScrollRecording
+  frameIndex: number
+  className?: string
+}) {
+  const canvasRef = React.useRef<HTMLCanvasElement>(null)
+  const drawnRef = React.useRef<{
+    rec: ClientScrollRecording | null
+    idx: number
+  }>({ rec: null, idx: -1 })
+  const targetRef = React.useRef({ recording, frameIndex })
+  const busyRef = React.useRef(false)
+
+  React.useEffect(() => {
+    targetRef.current = { recording, frameIndex }
+    let cancelled = false
+
+    const drawFrame = async () => {
+      if (busyRef.current || cancelled) return
+      busyRef.current = true
+      try {
+        while (!cancelled) {
+          const { recording: rec, frameIndex: idx } = targetRef.current
+          if (
+            drawnRef.current.rec === rec &&
+            drawnRef.current.idx === idx
+          ) {
+            break
+          }
+          const frame = rec.frames[idx]
+          const canvas = canvasRef.current
+          if (!frame || !canvas) break
+
+          const bmp = await createImageBitmap(frame.blob).catch(() => null)
+          if (!bmp) break
+          try {
+            if (cancelled) break
+            if (canvas.width !== bmp.width || canvas.height !== bmp.height) {
+              canvas.width = bmp.width
+              canvas.height = bmp.height
+            }
+            const ctx = canvas.getContext("2d")
+            if (ctx) {
+              ctx.clearRect(0, 0, canvas.width, canvas.height)
+              ctx.drawImage(bmp, 0, 0)
+            }
+            drawnRef.current = { rec, idx }
+          } finally {
+            bmp.close()
+          }
+        }
+      } finally {
+        busyRef.current = false
+      }
+    }
+
+    void drawFrame()
+    return () => {
+      cancelled = true
+    }
+  }, [recording, frameIndex])
+
+  return (
+    <canvas
+      ref={canvasRef}
+      aria-hidden="true"
+      className={className}
+    />
+  )
+}
+
 export function WebMockupCard({
   state,
   logicalWidth,
   logicalHeight,
   isFetching = false,
   previewGeneration = 0,
+  motionPlaying = true,
+  scrollScrubPct = null,
+  scrollPlaybackNonce = 0,
+  scrollRecordRefreshNonce = 0,
+  onAutoDurationChange,
+  onScrollEnded,
+  onRecordingStatusChange,
 }: {
   state: StudioState
   logicalWidth: number
   logicalHeight: number
   isFetching?: boolean
   previewGeneration?: number
+  motionPlaying?: boolean
+  scrollScrubPct?: number | null
+  scrollPlaybackNonce?: number
+  scrollRecordRefreshNonce?: number
+  onAutoDurationChange?: (sec: number | null) => void
+  onScrollEnded?: (ended: boolean) => void
+  onRecordingStatusChange?: (recording: boolean) => void
 }) {
   const failureScopeKey = `${previewGeneration}|${state.metadata?.fetchedAt ?? ""}|${state.url}`
   const [loadedSrc, setLoadedSrc] = React.useState<string | null>(null)
+  const [imgNaturalSize, setImgNaturalSize] = React.useState<{
+    src: string
+    width: number
+    height: number
+  } | null>(null)
+  const [mobileImgNaturalSize, setMobileImgNaturalSize] = React.useState<{
+    src: string
+    width: number
+    height: number
+  } | null>(null)
+  const [rawScrollT, setRawScrollT] = React.useState(0)
+  const scrollElapsedRef = React.useRef(0)
+  const [desktopRecState, setDesktopRecState] = React.useState<{
+    key: string
+    recording: ClientScrollRecording | null
+    done: boolean
+  }>({ key: "", recording: null, done: false })
+  const [mobileRecState, setMobileRecState] = React.useState<{
+    key: string
+    recording: ClientScrollRecording | null
+    done: boolean
+  }>({ key: "", recording: null, done: false })
+  const desktopRefreshSentRef = React.useRef(scrollRecordRefreshNonce)
+  const mobileRefreshSentRef = React.useRef(scrollRecordRefreshNonce)
   const [failedState, setFailedState] = React.useState<{
     scopeKey: string
     urls: string[]
@@ -637,7 +760,12 @@ export function WebMockupCard({
     key: string
   } | null>(null)
   const viewportRef = React.useRef<HTMLDivElement>(null)
+  const mobileViewportRef = React.useRef<HTMLDivElement>(null)
   const [viewportSize, setViewportSize] = React.useState({ width: 440, height: 320 })
+  const [mobileViewportSize, setMobileViewportSize] = React.useState({
+    width: 120,
+    height: 240,
+  })
   const displayUrl = formatDisplayUrl(state.url)
   const { activeFavicon, markFaviconFailed } = useFaviconSelection(
     state.customFaviconUrl,
@@ -660,6 +788,22 @@ export function WebMockupCard({
     return () => ro.disconnect()
   }, [state.webLayout])
 
+  React.useEffect(() => {
+    const el = mobileViewportRef.current
+    if (!el) return
+    const update = () => {
+      if (el.clientWidth > 0 && el.clientHeight > 0) {
+        setMobileViewportSize({ width: el.clientWidth, height: el.clientHeight })
+      }
+    }
+    update()
+    const ro = new ResizeObserver(update)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [state.webLayout])
+
+  const scrollActive = Boolean(state.webScrollEnabled && state.webLayout !== "tab")
+
   const liveIframeUrl = React.useMemo(() => {
     const check = validatePublicUrl(state.url)
     return check.ok ? check.url.toString() : null
@@ -667,20 +811,111 @@ export function WebMockupCard({
 
   const isDarkChrome = state.chromeTheme === "dark"
   const isGlassChrome = state.chromeTheme === "glass"
+  const fullPageParam = scrollActive ? "&fullPage=true" : ""
+
+  const recTheme: "light" | "dark" = isDarkChrome ? "dark" : "light"
+  const shouldUseLiveRecording = Boolean(
+    scrollActive && !state.customScreenshotUrl && liveIframeUrl
+  )
+  const desktopRecKey = shouldUseLiveRecording
+    ? `${liveIframeUrl}|${recTheme}|desktop|${state.webScrollSpeed}|${scrollRecordRefreshNonce}`
+    : ""
+  const mobileRecKey =
+    shouldUseLiveRecording &&
+    state.webLayout === "duo" &&
+    !state.customMobileScreenshotUrl
+      ? `${liveIframeUrl}|${recTheme}|mobile|${state.webScrollSpeed}|${scrollRecordRefreshNonce}`
+      : ""
+
+  React.useEffect(() => {
+    if (!desktopRecKey || !liveIframeUrl) return
+    const controller = new AbortController()
+    const forceRefresh =
+      scrollRecordRefreshNonce > desktopRefreshSentRef.current
+    desktopRefreshSentRef.current = scrollRecordRefreshNonce
+
+    void fetchScrollRecording({
+      url: liveIframeUrl,
+      theme: recTheme,
+      viewport: "desktop",
+      speed: state.webScrollSpeed,
+      refresh: forceRefresh,
+      signal: controller.signal,
+    }).then((rec) => {
+      if (controller.signal.aborted) return
+      setDesktopRecState({ key: desktopRecKey, recording: rec, done: true })
+    })
+
+    return () => controller.abort()
+  }, [
+    desktopRecKey,
+    liveIframeUrl,
+    recTheme,
+    state.webScrollSpeed,
+    scrollRecordRefreshNonce,
+  ])
+
+  React.useEffect(() => {
+    if (!mobileRecKey || !liveIframeUrl) return
+    const controller = new AbortController()
+    const forceRefresh =
+      scrollRecordRefreshNonce > mobileRefreshSentRef.current
+    mobileRefreshSentRef.current = scrollRecordRefreshNonce
+
+    void fetchScrollRecording({
+      url: liveIframeUrl,
+      theme: recTheme,
+      viewport: "mobile",
+      speed: state.webScrollSpeed,
+      refresh: forceRefresh,
+      signal: controller.signal,
+    }).then((rec) => {
+      if (controller.signal.aborted) return
+      setMobileRecState({ key: mobileRecKey, recording: rec, done: true })
+    })
+
+    return () => controller.abort()
+  }, [
+    mobileRecKey,
+    liveIframeUrl,
+    recTheme,
+    state.webScrollSpeed,
+    scrollRecordRefreshNonce,
+  ])
+
+  const activeDesktopRecording =
+    desktopRecKey && desktopRecState.key === desktopRecKey
+      ? desktopRecState.recording
+      : null
+  const activeMobileRecording =
+    mobileRecKey && mobileRecState.key === mobileRecKey
+      ? mobileRecState.recording
+      : null
+  const isRecordingDesktop =
+    Boolean(desktopRecKey) &&
+    (desktopRecState.key !== desktopRecKey || !desktopRecState.done)
+  const isRecordingMobile =
+    Boolean(mobileRecKey) &&
+    (mobileRecState.key !== mobileRecKey || !mobileRecState.done)
+  const isRecordingAny = isRecordingDesktop || isRecordingMobile
+
+  React.useEffect(() => {
+    onRecordingStatusChange?.(isRecordingAny)
+  }, [isRecordingAny, onRecordingStatusChange])
 
   const themedScreenshotUrl = React.useMemo(() => {
     const raw = state.metadata?.screenshotUrl
     if (!raw) return null
     const sep = raw.includes("?") ? "&" : "?"
-    return `${raw}${sep}theme=${isDarkChrome ? "dark" : "light"}`
-  }, [state.metadata?.screenshotUrl, isDarkChrome])
+    return `${raw}${sep}theme=${isDarkChrome ? "dark" : "light"}${fullPageParam}`
+  }, [state.metadata?.screenshotUrl, isDarkChrome, fullPageParam])
 
   const generatedMobileScreenshotUrl = React.useMemo(() => {
     const raw = state.metadata?.screenshotUrl
     if (!raw) return null
     const sep = raw.includes("?") ? "&" : "?"
-    return `${raw}${sep}theme=${isDarkChrome ? "dark" : "light"}&viewport=mobile`
-  }, [state.metadata?.screenshotUrl, isDarkChrome])
+    return `${raw}${sep}theme=${isDarkChrome ? "dark" : "light"}&viewport=mobile${fullPageParam}`
+  }, [state.metadata?.screenshotUrl, isDarkChrome, fullPageParam])
 
   const mobileCandidates = React.useMemo(
     () =>
@@ -707,11 +942,146 @@ export function WebMockupCard({
   const activeImage = candidates.find((src) => !failedUrls.includes(src)) ?? ""
   const activeMobileImage =
     mobileCandidates.find((src) => !failedUrls.includes(src)) ?? activeImage
+  const activeNat =
+    activeImage && imgNaturalSize?.src === activeImage ? imgNaturalSize : null
+
+  const autoDurationSec = React.useMemo(() => {
+    if (activeDesktopRecording) {
+      return computeTrimmedRecordingDurationSec(
+        activeDesktopRecording,
+        state.webScrollStartPct,
+        state.webScrollEndPct,
+        state.webScrollMode
+      )
+    }
+    return computeAutoScrollDurationSec({
+      naturalWidth: activeNat?.width ?? viewportSize.width,
+      naturalHeight: activeNat?.height ?? viewportSize.height * 2,
+      viewportWidth: viewportSize.width,
+      viewportHeight: viewportSize.height,
+      startPct: state.webScrollStartPct,
+      endPct: state.webScrollEndPct,
+      mode: state.webScrollMode,
+      speed: state.webScrollSpeed,
+    })
+  }, [
+    activeDesktopRecording,
+    activeNat,
+    viewportSize.width,
+    viewportSize.height,
+    state.webScrollStartPct,
+    state.webScrollEndPct,
+    state.webScrollMode,
+    state.webScrollSpeed,
+  ])
+
+  const effectiveDurationSec = state.webScrollAutoDuration
+    ? autoDurationSec
+    : state.webScrollDuration
+
+  React.useEffect(() => {
+    onAutoDurationChange?.(scrollActive ? autoDurationSec : null)
+  }, [scrollActive, autoDurationSec, onAutoDurationChange])
+
+  React.useEffect(() => {
+    scrollElapsedRef.current = 0
+    onScrollEnded?.(false)
+  }, [
+    scrollActive,
+    scrollPlaybackNonce,
+    activeDesktopRecording,
+    state.webScrollMode,
+    state.webScrollEasing,
+    state.webScrollAutoDuration,
+    state.webScrollSpeed,
+    state.webScrollDuration,
+    state.webScrollStartPct,
+    state.webScrollEndPct,
+    state.url,
+    onScrollEnded,
+  ])
+
+  React.useEffect(() => {
+    if (!scrollActive) {
+      const rafReset = requestAnimationFrame(() => setRawScrollT(0))
+      return () => cancelAnimationFrame(rafReset)
+    }
+    if (scrollScrubPct !== null && scrollScrubPct !== undefined) {
+      return
+    }
+    if (!motionPlaying) return
+
+    const durationMs = Math.max(2, effectiveDurationSec || 5) * 1000
+    let lastNow = performance.now()
+    let rafId = 0
+
+    const tick = (now: number) => {
+      const dt = Math.max(0, Math.min(100, now - lastNow))
+      lastNow = now
+      scrollElapsedRef.current += dt
+
+      const rawT =
+        state.webScrollMode === "down-once"
+          ? Math.min(1, scrollElapsedRef.current / durationMs)
+          : (scrollElapsedRef.current % durationMs) / durationMs
+
+      setRawScrollT(rawT)
+
+      if (state.webScrollMode === "down-once" && rawT >= 1) {
+        onScrollEnded?.(true)
+        return
+      }
+      rafId = requestAnimationFrame(tick)
+    }
+
+    rafId = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(rafId)
+  }, [
+    scrollActive,
+    scrollScrubPct,
+    scrollPlaybackNonce,
+    activeDesktopRecording,
+    motionPlaying,
+    effectiveDurationSec,
+    state.webScrollMode,
+    onScrollEnded,
+  ])
+
+  const effectiveScrollProgress = !scrollActive
+    ? 0
+    : scrollScrubPct !== null && scrollScrubPct !== undefined
+      ? Math.max(0, Math.min(1, scrollScrubPct / 100))
+      : computeScrollProgress(
+          rawScrollT,
+          state.webScrollMode,
+          state.webScrollEasing,
+          state.webScrollStartPct,
+          state.webScrollEndPct
+        )
+  const desktopRecordedFrameIdx = activeDesktopRecording
+    ? selectRecordedFrameIndex(activeDesktopRecording, {
+        playProgress01: rawScrollT,
+        startPct: state.webScrollStartPct,
+        endPct: state.webScrollEndPct,
+        mode: state.webScrollMode,
+        scrubPct: scrollScrubPct,
+      })
+    : 0
+  const mobileRecordedFrameIdx = activeMobileRecording
+    ? selectRecordedFrameIndex(activeMobileRecording, {
+        playProgress01: rawScrollT,
+        startPct: state.webScrollStartPct,
+        endPct: state.webScrollEndPct,
+        mode: state.webScrollMode,
+        scrubPct: scrollScrubPct,
+      })
+    : 0
   const imageReady = Boolean(activeImage) && loadedSrc === activeImage
   const isIframeMounted = Boolean(
     liveIframeUrl &&
       !state.customScreenshotUrl &&
-      state.webLayout !== "tab"
+      state.webLayout !== "tab" &&
+      !scrollActive
   )
   const currentIframeKey =
     isIframeMounted && liveIframeUrl
@@ -1538,7 +1908,7 @@ export function WebMockupCard({
           </div>
         </div>
 
-        {liveIframeUrl && !state.customScreenshotUrl && (
+        {isIframeMounted && liveIframeUrl && (
           <iframe
             key={currentIframeKey}
             src={liveIframeUrl}
@@ -1561,25 +1931,69 @@ export function WebMockupCard({
           />
         )}
 
-        {activeImage && (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img
-            src={activeImage}
-            alt={`Preview of ${displayUrl}`}
-            onLoad={() => setLoadedSrc(activeImage)}
-            onError={() => markFailed(activeImage)}
-            className={cn(
-              "absolute inset-0 z-10 h-full w-full object-cover object-top transition-opacity duration-300",
-              imageReady ? "opacity-100" : "opacity-0"
-            )}
+        {activeImage && (() => {
+          const renderedH = activeNat
+            ? (viewportSize.width * activeNat.height) / Math.max(1, activeNat.width)
+            : viewportSize.height
+          const maxScrollPx = Math.max(0, renderedH - viewportSize.height)
+          const p = effectiveScrollProgress
+
+          let scrollImgStyle: React.CSSProperties | undefined
+          if (scrollActive && !activeDesktopRecording && activeNat) {
+            if (maxScrollPx > 4) {
+              scrollImgStyle = {
+                transform: `translate3d(0, ${-Math.round(maxScrollPx * p)}px, 0)`,
+              }
+            } else {
+              const zoomCropOffset = Math.round(viewportSize.height * 0.12 * p)
+              scrollImgStyle = {
+                height: "112%",
+                transform: `translate3d(0, ${-zoomCropOffset}px, 0)`,
+              }
+            }
+          }
+
+          return (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={activeImage}
+              alt={`Preview of ${displayUrl}`}
+              onLoad={(e) => {
+                setLoadedSrc(activeImage)
+                setImgNaturalSize({
+                  src: activeImage,
+                  width: e.currentTarget.naturalWidth,
+                  height: e.currentTarget.naturalHeight,
+                })
+              }}
+              onError={() => markFailed(activeImage)}
+              style={scrollImgStyle}
+              className={cn(
+                "absolute top-0 left-0 z-10 w-full transition-opacity duration-300 will-change-transform",
+                scrollActive
+                  ? maxScrollPx > 4
+                    ? "h-auto min-h-full"
+                    : "object-cover object-top"
+                  : "inset-0 h-full object-cover object-top",
+                imageReady ? "opacity-100" : "opacity-0"
+              )}
+            />
+          )
+        })()}
+
+        {activeDesktopRecording && scrollActive && (
+          <RecordedScrollCanvas
+            recording={activeDesktopRecording}
+            frameIndex={desktopRecordedFrameIdx}
+            className="pointer-events-none absolute inset-0 z-[15] size-full object-cover object-top"
           />
         )}
 
-        {showLoadingHint && (
+        {(showLoadingHint || isRecordingAny) && (
           <>
             <div className="pointer-events-none absolute inset-x-0 top-0 z-20 h-0.5 animate-pulse bg-primary" />
             <div className="pointer-events-none absolute right-2.5 bottom-2.5 z-20 rounded-full bg-zinc-950/75 px-2.5 py-1 text-[10px] font-medium text-zinc-100 shadow-sm backdrop-blur-md">
-              Loading preview…
+              {isRecordingDesktop ? "Recording live site scroll…" : "Loading preview…"}
             </div>
           </>
         )}
@@ -1631,7 +2045,10 @@ export function WebMockupCard({
         </div>
 
         {/* Phone Viewport */}
-        <div className="relative flex-1 overflow-hidden">
+        <div
+          ref={mobileViewportRef}
+          className="relative flex-1 overflow-hidden"
+        >
           <div
             className={cn(
               "flex h-full flex-col justify-between p-2.5",
@@ -1661,13 +2078,61 @@ export function WebMockupCard({
             </span>
           </div>
 
-          {activeMobileImage && (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              src={activeMobileImage}
-              alt={`Mobile preview of ${displayUrl}`}
-              onError={() => markFailed(activeMobileImage)}
-              className="absolute inset-0 z-10 size-full object-cover object-top"
+          {activeMobileImage && (() => {
+            const mNat =
+              mobileImgNaturalSize?.src === activeMobileImage
+                ? mobileImgNaturalSize
+                : null
+            const mRenderedH = mNat
+              ? (mobileViewportSize.width * mNat.height) / Math.max(1, mNat.width)
+              : mobileViewportSize.height
+            const mMaxScroll = Math.max(0, mRenderedH - mobileViewportSize.height)
+            const p = effectiveScrollProgress
+            let mStyle: React.CSSProperties | undefined
+            if (scrollActive && !activeMobileRecording && mNat) {
+              if (mMaxScroll > 4) {
+                mStyle = {
+                  transform: `translate3d(0, ${-Math.round(mMaxScroll * p)}px, 0)`,
+                }
+              } else {
+                const zOff = Math.round(mobileViewportSize.height * 0.12 * p)
+                mStyle = {
+                  height: "112%",
+                  transform: `translate3d(0, ${-zOff}px, 0)`,
+                }
+              }
+            }
+            return (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={activeMobileImage}
+                alt={`Mobile preview of ${displayUrl}`}
+                onLoad={(e) =>
+                  setMobileImgNaturalSize({
+                    src: activeMobileImage,
+                    width: e.currentTarget.naturalWidth,
+                    height: e.currentTarget.naturalHeight,
+                  })
+                }
+                onError={() => markFailed(activeMobileImage)}
+                style={mStyle}
+                className={cn(
+                  "absolute top-0 left-0 z-10 w-full will-change-transform",
+                  scrollActive
+                    ? mMaxScroll > 4
+                      ? "h-auto min-h-full"
+                      : "object-cover object-top"
+                    : "inset-0 size-full object-cover object-top"
+                )}
+              />
+            )
+          })()}
+
+          {activeMobileRecording && scrollActive && (
+            <RecordedScrollCanvas
+              recording={activeMobileRecording}
+              frameIndex={mobileRecordedFrameIdx}
+              className="pointer-events-none absolute inset-0 z-[15] size-full object-cover object-top"
             />
           )}
         </div>

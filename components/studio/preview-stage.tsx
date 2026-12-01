@@ -11,17 +11,22 @@ import {
   IconDownload,
   IconLink,
   IconMoon,
+  IconPlayerPause,
+  IconPlayerPlay,
   IconPlus,
   IconRestore,
+  IconRotateClockwise,
   IconShare2,
   IconSparkles,
   IconSun,
   IconTrash,
+  IconVideo,
   IconX,
   IconZoomIn,
   IconZoomOut,
 } from "@tabler/icons-react"
 import { MockupFrame } from "@/components/studio/mockup-frame"
+import { resolveActiveSocialVideoUrl } from "@/lib/motion-utils"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -54,6 +59,16 @@ export function PreviewStage({
   state,
   isFetching,
   previewGeneration = 0,
+  motionPlaying = true,
+  onToggleMotionPlaying,
+  scrollScrubPct = null,
+  scrollPlaybackNonce = 0,
+  scrollRecordRefreshNonce = 0,
+  scrollReachedEnd = false,
+  onAutoDurationChange,
+  onScrollEnded,
+  onRecordingStatusChange,
+  onReplayMotion,
   drawerId,
   mobileMenuOpen = false,
   onOpenMobileMenu,
@@ -80,12 +95,22 @@ export function PreviewStage({
   state: StudioState
   isFetching: boolean
   previewGeneration?: number
+  motionPlaying?: boolean
+  onToggleMotionPlaying?: () => void
+  scrollScrubPct?: number | null
+  scrollPlaybackNonce?: number
+  scrollRecordRefreshNonce?: number
+  scrollReachedEnd?: boolean
+  onAutoDurationChange?: (sec: number | null) => void
+  onScrollEnded?: (ended: boolean) => void
+  onRecordingStatusChange?: (recording: boolean) => void
+  onReplayMotion?: () => void
   drawerId?: string
   mobileMenuOpen?: boolean
   onOpenMobileMenu?: () => void
   menuTriggerRef?: React.RefObject<HTMLButtonElement | null>
   onFetchUrl?: (urlOverride?: string) => void
-  onOpenExport?: () => void
+  onOpenExport?: (tab?: "static" | "animated") => void
   onToggleTheme: () => void
   onRandomize: () => void
   onReset: () => void
@@ -196,6 +221,18 @@ export function PreviewStage({
         "changelogDate",
         "changelogTitle",
         "changelogItems",
+        "webScrollEnabled",
+        "webScrollDuration",
+        "webScrollAutoDuration",
+        "webScrollSpeed",
+        "webScrollStartPct",
+        "webScrollEndPct",
+        "webScrollMode",
+        "webScrollEasing",
+        "socialVideoUrl",
+        "socialVideoDuration",
+        "socialVideoMuted",
+        "socialVideoShowProgress",
       ]),
     []
   )
@@ -588,6 +625,13 @@ export function PreviewStage({
           state={state}
           isFetching={isFetching}
           previewGeneration={previewGeneration}
+          motionPlaying={motionPlaying}
+          scrollScrubPct={scrollScrubPct}
+          scrollPlaybackNonce={scrollPlaybackNonce}
+          scrollRecordRefreshNonce={scrollRecordRefreshNonce}
+          onAutoDurationChange={onAutoDurationChange}
+          onScrollEnded={onScrollEnded}
+          onRecordingStatusChange={onRecordingStatusChange}
           zoomMultiplier={zoom}
           maxWidthPx={580}
           maxHeightPx={540}
@@ -770,11 +814,67 @@ export function PreviewStage({
           </DropdownMenu>
         </div>
 
+        {((state.mode === "web" &&
+          state.webScrollEnabled &&
+          state.webLayout !== "tab") ||
+          (state.mode === "social" &&
+            Boolean(resolveActiveSocialVideoUrl(state)))) && (
+          <div className="flex items-center gap-1 rounded-xl border border-border/80 bg-card/90 p-1 shadow-2xs backdrop-blur-md">
+            {state.mode === "web" &&
+            state.webScrollEnabled &&
+            state.webScrollMode === "down-once" &&
+            scrollReachedEnd &&
+            onReplayMotion ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={onReplayMotion}
+                aria-label="Replay scroll from start"
+                className="h-8 gap-1.5 rounded-lg px-2.5 text-xs font-medium"
+              >
+                <IconRotateClockwise className="size-3.5" aria-hidden="true" />
+                <span>Replay</span>
+              </Button>
+            ) : (
+              onToggleMotionPlaying && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={onToggleMotionPlaying}
+                  aria-label={motionPlaying ? "Pause motion preview" : "Play motion preview"}
+                  className="h-8 gap-1.5 rounded-lg px-2.5 text-xs font-medium"
+                >
+                  {motionPlaying ? (
+                    <IconPlayerPause className="size-3.5" aria-hidden="true" />
+                  ) : (
+                    <IconPlayerPlay className="size-3.5" aria-hidden="true" />
+                  )}
+                  <span>{motionPlaying ? "Pause" : "Play"}</span>
+                </Button>
+              )
+            )}
+            {onOpenExport && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => onOpenExport("animated")}
+                className="h-8 gap-1.5 rounded-lg px-2.5 text-xs font-semibold"
+              >
+                <IconVideo className="size-3.5 text-primary" aria-hidden="true" />
+                <span>Export</span>
+              </Button>
+            )}
+          </div>
+        )}
+
         {onOpenExport && (
           <Button
             type="button"
             variant="default"
-            onClick={onOpenExport}
+            onClick={() => onOpenExport()}
             className="h-10 gap-1.5 rounded-xl px-3.5 font-heading text-xs font-semibold shadow-sm lg:hidden [@media(pointer:coarse)]:min-h-11"
           >
             <IconDownload className="size-3.5" aria-hidden="true" />

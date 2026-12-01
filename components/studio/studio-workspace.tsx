@@ -142,6 +142,18 @@ export function StudioWorkspace() {
   const [isFetching, setIsFetching] = React.useState(false)
   const [previewGeneration, setPreviewGeneration] = React.useState(0)
   const [exportOpen, setExportOpen] = React.useState(false)
+  const [exportInitialTab, setExportInitialTab] = React.useState<
+    "static" | "animated"
+  >("static")
+  const [motionPlaying, setMotionPlaying] = React.useState(true)
+  const [scrollScrubPct, setScrollScrubPct] = React.useState<number | null>(null)
+  const [scrollPlaybackNonce, setScrollPlaybackNonce] = React.useState(0)
+  const [scrollRecordRefreshNonce, setScrollRecordRefreshNonce] = React.useState(0)
+  const [scrollReachedEnd, setScrollReachedEnd] = React.useState(false)
+  const [isRecordingScroll, setIsRecordingScroll] = React.useState(false)
+  const [autoScrollDurationSec, setAutoScrollDurationSec] = React.useState<
+    number | null
+  >(null)
   const [copiedImage, setCopiedImage] = React.useState(false)
   const [toast, setToast] = React.useState<{
     message: string
@@ -177,14 +189,20 @@ export function StudioWorkspace() {
     favicon: 0,
     avatar: 0,
     cover: 0,
+    video: 0,
   })
   const userOverrodeSocialAssetsRef = React.useRef({
     avatar: false,
     cover: false,
+    video: false,
   })
   const snapshotSocialOverridesRef = React.useRef(
-    new WeakMap<StudioState, { avatar: boolean; cover: boolean }>()
+    new WeakMap<
+      StudioState,
+      { avatar: boolean; cover: boolean; video?: boolean }
+    >()
   )
+  const blobUrlsRef = React.useRef<Set<string>>(new Set())
   const drawerRef = React.useRef<HTMLDivElement>(null)
   const stageWrapperRef = React.useRef<HTMLDivElement>(null)
   const menuTriggerRef = React.useRef<HTMLButtonElement>(null)
@@ -194,6 +212,21 @@ export function StudioWorkspace() {
   React.useEffect(() => {
     exportOpenRef.current = exportOpen
   }, [exportOpen])
+
+  React.useEffect(() => {
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)")
+    const rafId = mq.matches
+      ? requestAnimationFrame(() => setMotionPlaying(false))
+      : null
+    const blobUrls = blobUrlsRef.current
+    return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId)
+      for (const url of blobUrls) {
+        URL.revokeObjectURL(url)
+      }
+      blobUrls.clear()
+    }
+  }, [])
 
   React.useEffect(() => {
     currentUrlRef.current = state.url
@@ -375,6 +408,10 @@ export function StudioWorkspace() {
         assetMutationTokenRef.current.cover += 1
         userOverrodeSocialAssetsRef.current.cover = true
       }
+      if (patch.socialVideoUrl !== undefined) {
+        assetMutationTokenRef.current.video += 1
+        userOverrodeSocialAssetsRef.current.video = Boolean(patch.socialVideoUrl)
+      }
       if (
         patch.backgroundType !== undefined ||
         patch.colorFillMode !== undefined ||
@@ -414,8 +451,14 @@ export function StudioWorkspace() {
       ) {
         brandPaletteSessionRef.current += 1
       }
+      if (patch.webScrollEnabled === false) {
+        setScrollScrubPct(null)
+        setScrollReachedEnd(false)
+      }
       if (patch.url !== undefined) {
         if (patch.url.trim() !== currentUrlRef.current.trim()) {
+          setScrollScrubPct(null)
+          setScrollReachedEnd(false)
           urlRevisionRef.current += 1
           brandPaletteSessionRef.current += 1
           if (patch.customScreenshotUrl === undefined) {
@@ -434,6 +477,10 @@ export function StudioWorkspace() {
           if (patch.socialCoverUrl === undefined) {
             userOverrodeSocialAssetsRef.current.cover = false
             assetMutationTokenRef.current.cover += 1
+          }
+          if (patch.socialVideoUrl === undefined) {
+            userOverrodeSocialAssetsRef.current.video = false
+            assetMutationTokenRef.current.video += 1
           }
           fetchAbortRef.current?.abort()
           fetchAbortRef.current = null
@@ -463,6 +510,12 @@ export function StudioWorkspace() {
             !userOverrodeSocialAssetsRef.current.cover
           ) {
             next.socialCoverUrl = ""
+          }
+          if (
+            patch.socialVideoUrl === undefined &&
+            !userOverrodeSocialAssetsRef.current.video
+          ) {
+            next.socialVideoUrl = ""
           }
           if (
             prev.url === "www.lerhem.space" &&
@@ -517,6 +570,9 @@ export function StudioWorkspace() {
       }
       if (targetSnapshot.socialCoverUrl !== current.socialCoverUrl) {
         assetMutationTokenRef.current.cover += 1
+      }
+      if (targetSnapshot.socialVideoUrl !== current.socialVideoUrl) {
+        assetMutationTokenRef.current.video += 1
       }
 
       const targetTrimmed = targetSnapshot.url.trim()
@@ -621,9 +677,14 @@ export function StudioWorkspace() {
       })
       userOverrodeSocialAssetsRef.current.avatar = avatarWasOverridden
       userOverrodeSocialAssetsRef.current.cover = coverWasOverridden
+      userOverrodeSocialAssetsRef.current.video = Boolean(
+        restoredState.socialVideoUrl &&
+          restoredState.socialVideoUrl !== (effectiveMetadata?.videoUrl ?? "")
+      )
       snapshotSocialOverridesRef.current.set(restoredState, {
         avatar: avatarWasOverridden,
         cover: coverWasOverridden,
+        video: userOverrodeSocialAssetsRef.current.video,
       })
 
       currentUrlRef.current = restoredState.url
@@ -724,9 +785,19 @@ export function StudioWorkspace() {
           const preserveCover =
             assetMutationTokenRef.current.cover !== startAssetTokens.cover ||
             userOverrodeSocialAssetsRef.current.cover
+          const preserveVideo =
+            assetMutationTokenRef.current.video !== startAssetTokens.video ||
+            userOverrodeSocialAssetsRef.current.video
+          const hasPostVideo = Boolean(data.videoUrl)
+          const hasPostImage = Boolean(data.postMediaImageUrl)
+          const shouldSwitchToPost =
+            Boolean(data.isPost) &&
+            (hasPostVideo || (hasPostImage && prev.mode === "social"))
           return {
             ...prev,
             metadata: data,
+            ...(hasPostVideo ? { mode: "social" as const } : {}),
+            ...(shouldSwitchToPost ? { socialCardStyle: "post" as const } : {}),
             customScreenshotUrl: preserveScreenshot
               ? prev.customScreenshotUrl
               : "",
@@ -736,7 +807,7 @@ export function StudioWorkspace() {
             socialPlatform: data.detectedPlatform,
             socialDisplayName: data.title || prev.socialDisplayName,
             socialHandle: data.handle || prev.socialHandle,
-            socialBio: data.description ?? "",
+            socialBio: data.postText ?? data.description ?? "",
             socialMetrics: data.metrics ?? "",
             socialCtaLabel: platformConfig.defaultCta,
             socialAvatarUrl: preserveAvatar
@@ -744,11 +815,30 @@ export function StudioWorkspace() {
               : (data.avatarUrl ?? ""),
             socialCoverUrl: preserveCover
               ? prev.socialCoverUrl
-              : (data.coverUrl ?? ""),
+              : (data.videoPosterUrl ||
+                data.postMediaImageUrl ||
+                data.coverUrl ||
+                ""),
+            socialVideoUrl: preserveVideo
+              ? prev.socialVideoUrl
+              : (data.videoUrl ?? ""),
+            ...(typeof data.videoDuration === "number" &&
+            data.videoDuration > 0
+              ? {
+                  socialVideoDuration: Math.max(
+                    2,
+                    Math.min(15, Math.round(data.videoDuration))
+                  ),
+                }
+              : {}),
           }
         })
         setPreviewGeneration((g) => g + 1)
-        notify(`Loaded preview for ${data.displayUrl}`, {
+        notify(
+          data.videoUrl
+            ? `Loaded video post preview for ${data.displayUrl}`
+            : `Loaded preview for ${data.displayUrl}`,
+          {
           actionLabel: "Match brand color",
           onAction: () => {
             const getContextSnapshot = (s: StudioState) =>
@@ -923,7 +1013,7 @@ export function StudioWorkspace() {
     recordUndoSnapshot(current, true)
     uploadResetTokenRef.current += 1
     brandPaletteSessionRef.current += 1
-    userOverrodeSocialAssetsRef.current = { avatar: false, cover: false }
+    userOverrodeSocialAssetsRef.current = { avatar: false, cover: false, video: false }
     currentUrlRef.current = preservedUrl
     setPreviewGeneration((g) => g + 1)
     setState({
@@ -980,6 +1070,7 @@ export function StudioWorkspace() {
       userOverrodeSocialAssetsRef.current = {
         avatar: false,
         cover: Boolean(patch.socialCoverUrl),
+        video: userOverrodeSocialAssetsRef.current.video,
       }
       setPreviewGeneration((g) => g + 1)
       setState((prev) => {
@@ -1427,6 +1518,56 @@ export function StudioWorkspace() {
     return () => window.removeEventListener("paste", onPaste)
   }, [updateState, notify])
 
+  const handleReplayMotion = React.useCallback(() => {
+    setScrollScrubPct(null)
+    setScrollReachedEnd(false)
+    setMotionPlaying(true)
+    setScrollPlaybackNonce((n) => n + 1)
+  }, [])
+
+  const handleReRecordScroll = React.useCallback(() => {
+    setScrollScrubPct(null)
+    setScrollReachedEnd(false)
+    setMotionPlaying(true)
+    setScrollRecordRefreshNonce((n) => n + 1)
+  }, [])
+
+  const handleToggleMotionPlaying = React.useCallback(() => {
+    if (scrollReachedEnd) {
+      handleReplayMotion()
+      return
+    }
+    setScrollScrubPct(null)
+    setMotionPlaying((p) => !p)
+  }, [scrollReachedEnd, handleReplayMotion])
+
+  const openExportDialog = React.useCallback((tab: "static" | "animated" = "static") => {
+    setExportInitialTab(tab)
+    setExportOpen(true)
+  }, [])
+
+  const handleUploadSocialVideo = React.useCallback(
+    (file: File) => {
+      if (!file.type.startsWith("video/")) {
+        notify("Please select an MP4, WebM, or MOV video file")
+        return
+      }
+      const objectUrl = URL.createObjectURL(file)
+      blobUrlsRef.current.add(objectUrl)
+      updateState(
+        {
+          mode: "social",
+          socialCardStyle: "post",
+          socialVideoUrl: objectUrl,
+        },
+        { forceHistoryStep: true }
+      )
+      setMotionPlaying(true)
+      notify(`Loaded video clip "${file.name}"`)
+    },
+    [updateState, notify]
+  )
+
   return (
     <main className="flex min-h-dvh w-full flex-col gap-3 bg-background pt-[max(0.5rem,env(safe-area-inset-top))] pr-[max(0.5rem,env(safe-area-inset-right))] pb-[max(0.5rem,env(safe-area-inset-bottom))] pl-[max(0.5rem,env(safe-area-inset-left))] sm:p-3 lg:h-dvh lg:flex-row lg:gap-4 lg:overflow-hidden lg:p-4">
       <div
@@ -1448,13 +1589,29 @@ export function StudioWorkspace() {
             state={state}
             isFetching={isFetching}
             copiedImage={copiedImage}
+            motionPlaying={motionPlaying}
+            autoScrollDurationSec={autoScrollDurationSec}
+            scrollReachedEnd={scrollReachedEnd}
+            isRecordingScroll={isRecordingScroll}
+            scrollScrubPct={scrollScrubPct}
+            onScrollScrubChange={setScrollScrubPct}
+            onReplayMotion={handleReplayMotion}
+            onReRecordScroll={handleReRecordScroll}
+            onToggleMotionPlaying={handleToggleMotionPlaying}
+            onOpenAnimatedExport={() => {
+              if (isCompactViewport && mobileMenuOpen) {
+                closeMobileMenu(false)
+              }
+              openExportDialog("animated")
+            }}
+            onUploadSocialVideo={handleUploadSocialVideo}
             onChange={updateState}
             onFetchUrl={fetchPreview}
             onOpenExport={() => {
               if (isCompactViewport && mobileMenuOpen) {
                 closeMobileMenu(false)
               }
-              setExportOpen(true)
+              openExportDialog("static")
             }}
             onQuickCopy={handleQuickCopy}
             getUploadResetToken={getUploadResetToken}
@@ -1472,12 +1629,22 @@ export function StudioWorkspace() {
           state={state}
           isFetching={isFetching}
           previewGeneration={previewGeneration}
+          motionPlaying={motionPlaying}
+          onToggleMotionPlaying={handleToggleMotionPlaying}
+          scrollScrubPct={scrollScrubPct}
+          scrollPlaybackNonce={scrollPlaybackNonce}
+          scrollRecordRefreshNonce={scrollRecordRefreshNonce}
+          scrollReachedEnd={scrollReachedEnd}
+          onAutoDurationChange={setAutoScrollDurationSec}
+          onScrollEnded={setScrollReachedEnd}
+          onRecordingStatusChange={setIsRecordingScroll}
+          onReplayMotion={handleReplayMotion}
           drawerId={drawerId}
           mobileMenuOpen={mobileMenuOpen}
           onOpenMobileMenu={openMobileMenu}
           menuTriggerRef={menuTriggerRef}
           onFetchUrl={fetchPreview}
-          onOpenExport={() => setExportOpen(true)}
+          onOpenExport={(tab) => openExportDialog(tab ?? "static")}
           onToggleTheme={handleToggleTheme}
           onRandomize={handleRandomize}
           onReset={handleReset}
@@ -1510,7 +1677,13 @@ export function StudioWorkspace() {
       <ExportDialog
         open={exportOpen}
         onOpenChange={setExportOpen}
+        initialTab={exportInitialTab}
         state={state}
+        autoScrollDurationSec={autoScrollDurationSec}
+        onChangeState={updateState}
+        onEnableScroll={() =>
+          updateState({ webScrollEnabled: true }, { forceHistoryStep: true })
+        }
         onNotify={(msg) => notify(msg)}
       />
 

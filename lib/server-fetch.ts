@@ -89,11 +89,26 @@ function createDecoderStream(
   throw new Error(`Unsupported content-encoding: ${enc}`)
 }
 
-function toResponseHeaders(rawHeaders: http.IncomingHttpHeaders): Headers {
+function toResponseHeaders(
+  rawHeaders: http.IncomingHttpHeaders,
+  preserveContentLength = false
+): Headers {
   const resHeaders = new Headers()
+  const encoding =
+    typeof rawHeaders["content-encoding"] === "string"
+      ? rawHeaders["content-encoding"].trim().toLowerCase()
+      : ""
+  const canKeepContentLength =
+    preserveContentLength && (!encoding || encoding === "identity")
+
   for (const [key, value] of Object.entries(rawHeaders)) {
     if (!value || key.startsWith(":")) continue
-    if (SKIPPED_RESPONSE_HEADERS.has(key.toLowerCase())) continue
+    const lowerKey = key.toLowerCase()
+    if (SKIPPED_RESPONSE_HEADERS.has(lowerKey)) {
+      if (!(canKeepContentLength && lowerKey === "content-length")) {
+        continue
+      }
+    }
 
     try {
       if (Array.isArray(value)) {
@@ -115,9 +130,13 @@ function nodeGetRequest(
   headers: Record<string, string>,
   timeoutMs: number,
   maxBytes = DEFAULT_MAX_BYTES,
-  stream = false
+  stream = false,
+  preserveContentLength = false
 ): Promise<Response> {
   const client = url.protocol === "http:" ? http : https
+  const hasAcceptEncoding = Object.keys(headers).some(
+    (k) => k.toLowerCase() === "accept-encoding"
+  )
 
   return new Promise<Response>((resolve, reject) => {
     let settled = false
@@ -137,7 +156,7 @@ function nodeGetRequest(
       {
         method: "GET",
         headers: {
-          "accept-encoding": "gzip, deflate, br",
+          ...(hasAcceptEncoding ? {} : { "accept-encoding": "gzip, deflate, br" }),
           ...headers,
         },
         family: 4,
@@ -151,7 +170,7 @@ function nodeGetRequest(
           return
         }
 
-        const resHeaders = toResponseHeaders(res.headers)
+        const resHeaders = toResponseHeaders(res.headers, preserveContentLength)
         const isNullBodyOrRedirect =
           status === 204 ||
           status === 205 ||
@@ -388,12 +407,14 @@ export async function safePublicFetch(
     timeoutMs?: number
     maxBytes?: number
     stream?: boolean
+    preserveContentLength?: boolean
   } = {}
 ): Promise<{ response: Response; finalUrl: URL }> {
   const {
     timeoutMs = 9000,
     maxBytes = DEFAULT_MAX_BYTES,
     stream = false,
+    preserveContentLength = false,
     headers: initHeaders,
   } = init
   const headers = new Headers(initHeaders)
@@ -419,7 +440,8 @@ export async function safePublicFetch(
       baseHeaders,
       timeoutMs,
       maxBytes,
-      stream
+      stream,
+      preserveContentLength
     )
 
     if (res.status >= 300 && res.status < 400) {

@@ -7,11 +7,13 @@
 ## Features
 
 ### 1. Three Showcase Modes
+
 - **Web Mode** — Frame any website inside realistic browser or device chrome (**Chrome**, **Safari**, **Mobile**, **Arc**, **Minimal**, or **None**) across six layouts (**Offset**, **Center**, **Docked**, **Float**, **Header / Tab**, and **Duo** desktop + mobile). Automatically loads a live desktop/mobile preview alongside multi-provider webpage screenshots, Open Graph metadata, and favicons, or accepts custom uploaded/pasted screenshots.
 - **Social Mode** — Showcase social accounts (**X / Twitter**, **GitHub**, **Bluesky**, **Instagram**, **LinkedIn**, **YouTube**, **TikTok**, **Threads**, **Dribbble**, **Spotify**, **Twitch**, **Discord**, or custom links) with automatic profile enrichment (display name, handle, bio, avatar, cover banner, and live metrics) across **Split Cover**, **Full-Bleed Glass**, **Bento**, **Browser**, and **Pill** card styles.
 - **Code & Changelog Mode** — Render syntax-highlighted code snippets (TypeScript, JavaScript, Python, Rust, Go, Bash, JSON, CSS) or structured release changelog cards inside **IDE Window**, **Terminal**, **Glass**, or **Changelog** frames.
 
 ### 2. Canvas & Styling Controls
+
 - **Aspect Ratios** — Presets for Square (`1:1`), Landscape (`16:9`), X / Twitter Post, X Header, Open Graph (`1.91:1`), Instagram Story (`9:16`), Portrait (`4:5`), or custom pixel dimensions.
 - **Backgrounds** — Curated multi-stop gradients, solid colors, custom image uploads, live Unsplash search (with curated fallback photos), procedural background patterns (**Dots**, **Grid**, **Crosshatch**, **Rings**, **Waves**), blur, dim, and film grain noise overlay.
 - **Brand Color Extraction** — One-click palette extraction from the target site's favicon, screenshot, or social avatar/cover to generate a matching gradient background.
@@ -20,6 +22,7 @@
 - **Responsive Mobile & Desktop Studio** — Desktop persistent control sidebar and mobile-first layout featuring a dedicated URL search bar outside the top navbar paired with a quick settings/filter drawer trigger.
 
 ### 3. High-DPI Export & Interactive Sharing
+
 - **Pixel-Accurate Canvas Export** — Pure HTML5 2D Canvas renderer exporting crisp **PNG**, **JPEG**, **WebP**, and **SVG** artwork at **1x**, **2x**, or **3x** resolution.
 - **Quick Clipboard Copy** — Copy a `2x` PNG directly to your clipboard from the sidebar or via keyboard shortcut.
 - **Shareable & Remixable Links** — Generate self-contained `/share?d=...` showcase pages where viewers can visit the target URL, download the PNG, or open the design back in the studio to remix.
@@ -81,6 +84,7 @@
 ## Getting Started
 
 ### Prerequisites
+
 - **Node.js** `>= 20`
 - **pnpm** (recommended, configured with `pnpm@12.14.0`)
 
@@ -119,10 +123,10 @@ pnpm start
 
 ## Keyboard Shortcuts
 
-| Shortcut | Action |
-| :--- | :--- |
-| `⌘E` / `Ctrl+E` | Open Export modal |
-| `⌘⇧C` / `Ctrl+Shift+C` | Quick-copy `2x` PNG to clipboard |
-| `⌘Z` / `Ctrl+Z` | Undo last studio change |
-| `⌘⇧Z` / `Ctrl+Y` | Redo studio change |
-| `⌘V` / `Ctrl+V` | Paste clipboard image into active mode (screenshot, cover, icon, or background) |
+| Shortcut               | Action                                                                          |
+| :--------------------- | :------------------------------------------------------------------------------ |
+| `⌘E` / `Ctrl+E`        | Open Export modal                                                               |
+| `⌘⇧C` / `Ctrl+Shift+C` | Quick-copy `2x` PNG to clipboard                                                |
+| `⌘Z` / `Ctrl+Z`        | Undo last studio change                                                         |
+| `⌘⇧Z` / `Ctrl+Y`       | Redo studio change                                                              |
+| `⌘V` / `Ctrl+V`        | Paste clipboard image into active mode (screenshot, cover, icon, or background) |

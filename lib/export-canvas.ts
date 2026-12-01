@@ -39,6 +39,30 @@ export interface ExportOptions {
   filename?: string
 }
 
+export interface StudioPreloadedAssets {
+  bgImg?: HTMLImageElement | null
+  faviconImg?: HTMLImageElement | null
+  shotImg?: HTMLImageElement | null
+  mobileShotImg?: HTMLImageElement | null
+  avatarImg?: HTMLImageElement | null
+  coverImg?: HTMLImageElement | null
+}
+
+export type DrawableMediaSource =
+  | HTMLImageElement
+  | HTMLVideoElement
+  | ImageBitmap
+  | HTMLCanvasElement
+
+export interface StudioFrameContext {
+  scrollProgress?: number
+  webFrameImage?: DrawableMediaSource | null
+  webMobileFrameImage?: DrawableMediaSource | null
+  videoElement?: HTMLVideoElement | null
+  videoProgress?: number
+  preloaded?: StudioPreloadedAssets
+}
+
 export function getOuterBorderRadius(
   borderStyle: BorderStyle,
   width: number,
@@ -232,30 +256,58 @@ async function loadFaviconWithBudget(
 
 function drawCoverImage(
   ctx: CanvasRenderingContext2D,
-  img: HTMLImageElement,
+  media: DrawableMediaSource,
   dx: number,
   dy: number,
   dw: number,
   dh: number,
-  alignTop = false
+  alignTopOrProgress: boolean | number = false
 ) {
-  const imgRatio = img.naturalWidth / Math.max(1, img.naturalHeight)
+  const natW =
+    media instanceof HTMLVideoElement
+      ? media.videoWidth
+      : media instanceof HTMLImageElement
+        ? media.naturalWidth
+        : media.width
+  const natH =
+    media instanceof HTMLVideoElement
+      ? media.videoHeight
+      : media instanceof HTMLImageElement
+        ? media.naturalHeight
+        : media.height
+  if (natW <= 0 || natH <= 0) return
+
+  const imgRatio = natW / Math.max(1, natH)
   const boxRatio = dw / Math.max(1, dh)
 
   let sx = 0
   let sy = 0
-  let sw = img.naturalWidth
-  let sh = img.naturalHeight
+  let sw = natW
+  let sh = natH
 
-  if (imgRatio > boxRatio) {
-    sw = img.naturalHeight * boxRatio
-    sx = (img.naturalWidth - sw) / 2
+  if (typeof alignTopOrProgress === "number") {
+    const p = Math.max(0, Math.min(1, alignTopOrProgress))
+    if (imgRatio > boxRatio) {
+      // Short/wide screenshot: apply subtle 1.12x zoom crop so scroll motion remains visible
+      sh = natH / 1.12
+      sw = Math.min(natW, sh * boxRatio)
+      sx = (natW - sw) / 2
+      sy = (natH - sh) * p
+    } else {
+      sh = natW / boxRatio
+      sy = Math.max(0, natH - sh) * p
+    }
   } else {
-    sh = img.naturalWidth / boxRatio
-    sy = alignTop ? 0 : (img.naturalHeight - sh) / 2
+    if (imgRatio > boxRatio) {
+      sw = natH * boxRatio
+      sx = (natW - sw) / 2
+    } else {
+      sh = natW / boxRatio
+      sy = alignTopOrProgress ? 0 : (natH - sh) / 2
+    }
   }
 
-  ctx.drawImage(img, sx, sy, sw, sh, dx, dy, dw, dh)
+  ctx.drawImage(media, sx, sy, sw, sh, dx, dy, dw, dh)
 }
 
 function wrapLines(
@@ -516,7 +568,8 @@ async function drawBackground(
   state: StudioState,
   width: number,
   height: number,
-  format: ExportFormat
+  format: ExportFormat,
+  preloadedBgImg?: HTMLImageElement | null
 ) {
   if (state.backgroundType === "none") {
     if (format === "jpeg") {
@@ -568,7 +621,8 @@ async function drawBackground(
     (state.backgroundType === "unsplash"
       ? resolveUnsplashPhotoUrl(state.unsplashPhotoId)
       : "")
-  const bgImg = await loadImageSafe(src)
+  const bgImg =
+    preloadedBgImg !== undefined ? preloadedBgImg : await loadImageSafe(src)
   if (bgImg) {
     ctx.save()
     if (state.bgBlur > 0) {
@@ -1678,12 +1732,57 @@ function drawWebTabShowcase(
   ctx.restore()
 }
 
+export function getWebViewportDimensions(state: StudioState): {
+  width: number
+  height: number
+} {
+  const { width, height } = resolveAspectDimensions(state)
+  const minDim = Math.min(width, height)
+  const userScale = state.frameScale / 100
+  const scaleFactor = userScale * (minDim / 500)
+
+  let fw = Math.round(width * 0.8 * userScale * 0.92)
+  let fh = Math.round(height * 0.7 * userScale * 0.92)
+  if (state.webLayout === "offset") {
+    const baseLeftPct = 0.11 + (1 - userScale) * 0.24
+    const baseTopPct = 0.265 + (1 - userScale) * 0.2
+    fw = Math.round(width * (1 - baseLeftPct)) + 12
+    fh = Math.round(height * (1 - baseTopPct)) + 12
+  } else if (state.webLayout === "centered") {
+    fw = Math.round(width * 0.84 * userScale)
+    fh = Math.round(height * 0.74 * userScale)
+  } else if (state.webLayout === "docked") {
+    fw = Math.round(width * 0.86 * userScale)
+    fh = Math.round(height * 0.82 * userScale)
+  } else if (state.webLayout === "duo") {
+    fw = Math.round(width * 0.78 * userScale)
+    fh = Math.round(height * 0.68 * userScale)
+  }
+
+  let chromeH = 0
+  if (state.browserChrome === "chrome") {
+    chromeH = Math.round(36 * scaleFactor) + Math.round(44 * scaleFactor)
+  } else if (state.browserChrome === "safari" || state.browserChrome === "arc") {
+    chromeH = Math.round(42 * scaleFactor)
+  } else if (state.browserChrome === "mobile") {
+    chromeH = Math.round(46 * scaleFactor)
+  } else if (state.browserChrome === "minimal") {
+    chromeH = Math.round(28 * scaleFactor)
+  }
+
+  return {
+    width: Math.max(40, fw),
+    height: Math.max(40, fh - chromeH),
+  }
+}
+
 async function drawWebMode(
   ctx: CanvasRenderingContext2D,
   state: StudioState,
   width: number,
   height: number,
-  faviconImg: HTMLImageElement | null
+  faviconImg: HTMLImageElement | null,
+  frameContext?: StudioFrameContext
 ) {
   if (state.webLayout === "tab") {
     drawWebTabShowcase(ctx, state, width, height, faviconImg)
@@ -2057,8 +2156,9 @@ async function drawWebMode(
 
   // Viewport content
   const viewH = fy + fh - contentTop
+  const fullPageParam = state.webScrollEnabled ? "&fullPage=true" : ""
   const themedScreenshotUrl = state.metadata?.screenshotUrl
-    ? `${state.metadata.screenshotUrl}${state.metadata.screenshotUrl.includes("?") ? "&" : "?"}theme=${isDarkChrome ? "dark" : "light"}`
+    ? `${state.metadata.screenshotUrl}${state.metadata.screenshotUrl.includes("?") ? "&" : "?"}theme=${isDarkChrome ? "dark" : "light"}${fullPageParam}`
     : null
   const screenshotSrc =
     state.customScreenshotUrl ||
@@ -2066,9 +2166,31 @@ async function drawWebMode(
     state.metadata?.ogImageUrl ||
     null
 
-  const shotImg = await loadImageSafe(screenshotSrc)
-  if (shotImg) {
-    drawCoverImage(ctx, shotImg, fx, contentTop, fw, viewH, true)
+  const shotImg = frameContext?.webFrameImage
+    ? null
+    : frameContext?.preloaded?.shotImg !== undefined
+      ? frameContext.preloaded.shotImg
+      : await loadImageSafe(screenshotSrc)
+  if (frameContext?.webFrameImage) {
+    drawCoverImage(
+      ctx,
+      frameContext.webFrameImage,
+      fx,
+      contentTop,
+      fw,
+      viewH,
+      true
+    )
+  } else if (shotImg) {
+    drawCoverImage(
+      ctx,
+      shotImg,
+      fx,
+      contentTop,
+      fw,
+      viewH,
+      frameContext?.scrollProgress ?? true
+    )
   } else {
     // Crisp editorial hero fallback matching the uploaded mockup aesthetic
     const isDefaultSite = displayUrl.toLowerCase().includes("lerhem.space")
@@ -2231,18 +2353,34 @@ async function drawWebMode(
     const mViewH = Math.max(20, mh - mHeaderH - mFooterH)
 
     const generatedMobileShotUrl = state.metadata?.screenshotUrl
-      ? `${state.metadata.screenshotUrl}${state.metadata.screenshotUrl.includes("?") ? "&" : "?"}theme=${isDarkChrome ? "dark" : "light"}&viewport=mobile`
+      ? `${state.metadata.screenshotUrl}${state.metadata.screenshotUrl.includes("?") ? "&" : "?"}theme=${isDarkChrome ? "dark" : "light"}&viewport=mobile${fullPageParam}`
       : null
-    const mobileImg =
-      (state.customMobileScreenshotUrl
-        ? await loadImageSafe(state.customMobileScreenshotUrl)
-        : null) ??
-      (generatedMobileShotUrl
-        ? await loadImageSafe(generatedMobileShotUrl)
-        : null) ??
-      shotImg
-    if (mobileImg) {
-      drawCoverImage(ctx, mobileImg, mx, mViewY, mw, mViewH, true)
+    const mobileMedia = frameContext?.webMobileFrameImage ?? null
+    const mobileImg = mobileMedia
+      ? null
+      : (frameContext?.preloaded?.mobileShotImg !== undefined
+          ? frameContext.preloaded.mobileShotImg
+          : (state.customMobileScreenshotUrl
+              ? await loadImageSafe(state.customMobileScreenshotUrl)
+              : null) ??
+            (generatedMobileShotUrl
+              ? await loadImageSafe(generatedMobileShotUrl)
+              : null)) ??
+        shotImg ??
+        frameContext?.webFrameImage ??
+        null
+    if (mobileMedia) {
+      drawCoverImage(ctx, mobileMedia, mx, mViewY, mw, mViewH, true)
+    } else if (mobileImg) {
+      drawCoverImage(
+        ctx,
+        mobileImg,
+        mx,
+        mViewY,
+        mw,
+        mViewH,
+        frameContext?.webFrameImage ? true : (frameContext?.scrollProgress ?? true)
+      )
     } else {
       ctx.fillStyle = isDarkChrome ? "#0B0B0E" : "#FFFFFF"
       ctx.fillRect(mx, mViewY, mw, mViewH)
@@ -2297,8 +2435,13 @@ function drawCoverOrEmeraldMesh(
   x: number,
   y: number,
   w: number,
-  h: number
+  h: number,
+  videoEl?: HTMLVideoElement | null
 ) {
+  if (videoEl && videoEl.readyState >= 2 && videoEl.videoWidth > 0) {
+    drawCoverImage(ctx, videoEl, x, y, w, h)
+    return
+  }
   if (coverImg) {
     drawCoverImage(ctx, coverImg, x, y, w, h)
     return
@@ -2442,7 +2585,8 @@ async function drawSocialMode(
   ctx: CanvasRenderingContext2D,
   state: StudioState,
   width: number,
-  height: number
+  height: number,
+  frameContext?: StudioFrameContext
 ) {
   const minDim = Math.min(width, height)
   const userScale = state.frameScale / 100
@@ -2450,23 +2594,265 @@ async function drawSocialMode(
   const platform = SOCIAL_PLATFORMS[state.socialPlatform] ?? SOCIAL_PLATFORMS.custom
   const isPill = state.socialCardStyle === "pill"
   const isFullCover = state.socialCardStyle === "glass"
+  const isPost = state.socialCardStyle === "post"
   const isDarkSurface =
     state.socialCardTheme === "dark" ||
-    (state.socialCardTheme === "glass" && state.socialCardStyle !== "elevated")
+    (state.socialCardTheme === "glass" &&
+      state.socialCardStyle !== "elevated" &&
+      state.socialCardStyle !== "post")
   const isLightSurface = !isDarkSurface
 
   const avatarSrc = state.socialAvatarUrl || state.metadata?.avatarUrl || null
-  const coverSrc = state.socialCoverUrl || state.metadata?.coverUrl || null
+  const coverSrc =
+    state.socialCoverUrl ||
+    state.metadata?.videoPosterUrl ||
+    state.metadata?.postMediaImageUrl ||
+    state.metadata?.coverUrl ||
+    null
   const [avatarImg, coverImg] = await Promise.all([
-    loadImageSafe(avatarSrc),
-    isPill ? Promise.resolve(null) : loadImageSafe(coverSrc),
+    frameContext?.preloaded?.avatarImg !== undefined
+      ? Promise.resolve(frameContext.preloaded.avatarImg)
+      : loadImageSafe(avatarSrc),
+    isPill
+      ? Promise.resolve(null)
+      : frameContext?.preloaded?.coverImg !== undefined
+        ? Promise.resolve(frameContext.preloaded.coverImg)
+        : loadImageSafe(coverSrc),
   ])
+  const videoEl =
+    frameContext?.videoElement &&
+    frameContext.videoElement.readyState >= 2 &&
+    frameContext.videoElement.videoWidth > 0
+      ? frameContext.videoElement
+      : null
 
   const displayName = state.socialDisplayName || "Olivia Rhye"
   const initial = displayName.charAt(0).toUpperCase() || "O"
   const handleText = state.socialHandle || "@Oliviar_"
   const displayUrl = formatDisplayUrl(state.url)
   const headingFont = getResolvedHeadingFont(state.fontStyle)
+
+  if (isPost) {
+    const cardW = Math.round(
+      Math.min(width * 0.84 * userScale, 390 * scaleFactor)
+    )
+    const pad = Math.round(16 * scaleFactor)
+    const innerW = Math.max(80, cardW - pad * 2)
+    const avSize = Math.round(40 * scaleFactor)
+    const headerH = avSize
+    const bioText = state.socialBio?.trim() || state.metadata?.postText?.trim() || ""
+    ctx.font = `400 ${Math.round(12.5 * scaleFactor)}px "DM Sans", sans-serif`
+    const bioLines = bioText ? wrapLines(ctx, bioText, innerW, 3) : []
+    const bioStep = Math.round(17.5 * scaleFactor)
+    const mediaW = innerW
+    const mediaH = Math.round(mediaW * 0.5625)
+    const stats = parseSocialStats(state.socialMetrics)
+    const statsH = stats.length > 0 ? Math.round(28 * scaleFactor) : 0
+    const footerH = Math.round(32 * scaleFactor)
+
+    let cursorY = pad + headerH
+    const bioRelY = cursorY + Math.round(12 * scaleFactor)
+    if (bioLines.length > 0) {
+      cursorY = bioRelY + bioLines.length * bioStep
+    }
+    const mediaRelY = cursorY + Math.round(12 * scaleFactor)
+    cursorY = mediaRelY + mediaH
+    const statsRelY = cursorY + Math.round(10 * scaleFactor)
+    if (stats.length > 0) {
+      cursorY = statsRelY + statsH
+    }
+    const footerRelY = cursorY + Math.round(10 * scaleFactor)
+    const cardH = footerRelY + footerH + pad
+    const cx = Math.round(
+      (width - cardW) / 2 + ((state.frameOffsetX ?? 0) / 100) * width
+    )
+    const cy = Math.round(
+      (height - cardH) / 2 + ((state.frameOffsetY ?? 0) / 100) * height
+    )
+    const cardR = Math.round(24 * scaleFactor)
+
+    if (state.frameShadow > 0) {
+      ctx.save()
+      ctx.shadowColor = `rgba(0, 0, 0, ${0.18 + (state.frameShadow / 100) * 0.42})`
+      ctx.shadowBlur = Math.round(44 * scaleFactor * (state.frameShadow / 100))
+      ctx.shadowOffsetY = Math.round(18 * scaleFactor * (state.frameShadow / 100))
+      roundedRectPath(ctx, cx, cy, cardW, cardH, cardR)
+      ctx.fillStyle = isDarkSurface ? "#09090B" : "#FFFFFF"
+      ctx.fill()
+      ctx.restore()
+    }
+
+    ctx.save()
+    roundedRectPath(ctx, cx, cy, cardW, cardH, cardR)
+    ctx.clip()
+    ctx.fillStyle = isLightSurface ? "#FFFFFF" : "#111115"
+    ctx.fillRect(cx, cy, cardW, cardH)
+
+    const fg = isDarkSurface ? "#FAFAFA" : "#09090B"
+    const mutedFg = isDarkSurface ? "#A1A1AA" : "#52525B"
+
+    // Header: avatar + name + handle + platform pill or QR
+    drawCircularAvatar(
+      ctx,
+      cx + pad,
+      cy + pad,
+      avSize,
+      avatarImg,
+      initial,
+      platform.accent,
+      isLightSurface ? "rgba(0,0,0,0.06)" : "rgba(255,255,255,0.12)",
+      Math.round(1.5 * scaleFactor)
+    )
+
+    const textX = cx + pad + avSize + Math.round(10 * scaleFactor)
+    const rightSpace = state.socialShowQr ? Math.round(50 * scaleFactor) : Math.round(82 * scaleFactor)
+    const maxHeaderW = Math.max(60, cx + cardW - pad - textX - rightSpace)
+
+    ctx.textBaseline = "top"
+    ctx.textAlign = "left"
+    ctx.font = `700 ${Math.round(14.5 * scaleFactor)}px ${headingFont}`
+    ctx.fillStyle = fg
+    const badgeR = Math.round(6.5 * scaleFactor)
+    const badgeSpace = state.socialVerified ? badgeR * 2 + Math.round(5 * scaleFactor) : 0
+    const maxNameW = Math.max(40, maxHeaderW - badgeSpace)
+    const measuredNameW = Math.min(ctx.measureText(displayName).width, maxNameW)
+    ctx.fillText(displayName, textX, cy + pad + Math.round(3 * scaleFactor), maxNameW)
+    if (state.socialVerified) {
+      drawVerifiedBadge(
+        ctx,
+        textX + measuredNameW + Math.round(5 * scaleFactor) + badgeR,
+        cy + pad + Math.round(10.5 * scaleFactor),
+        badgeR,
+        platform.accent,
+        "#FFFFFF"
+      )
+    }
+
+    ctx.font = `500 ${Math.round(11.5 * scaleFactor)}px "DM Sans", sans-serif`
+    ctx.fillStyle = mutedFg
+    ctx.fillText(handleText, textX, cy + pad + Math.round(21 * scaleFactor), maxHeaderW)
+
+    if (state.socialShowQr) {
+      const qrSize = Math.round(38 * scaleFactor)
+      drawQrOnCanvas(
+        ctx,
+        normalizeUrl(state.url) || "https://www.lerhem.space",
+        cx + cardW - pad - qrSize,
+        cy + pad,
+        qrSize
+      )
+    } else {
+      drawPlatformBadgePill(
+        ctx,
+        platform.shortLabel,
+        cx + cardW - pad,
+        cy + pad + Math.round(6 * scaleFactor),
+        scaleFactor,
+        platform.accent,
+        true
+      )
+    }
+
+    // Post copy
+    if (bioLines.length > 0) {
+      ctx.font = `400 ${Math.round(12.5 * scaleFactor)}px "DM Sans", sans-serif`
+      ctx.fillStyle = isDarkSurface ? "rgba(250,250,250,0.88)" : "rgba(9,9,11,0.85)"
+      bioLines.forEach((line, idx) => {
+        ctx.fillText(line, cx + pad, cy + bioRelY + idx * bioStep)
+      })
+    }
+
+    // Media frame (Video or Cover)
+    const mx = cx + pad
+    const my = cy + mediaRelY
+    const mediaR = Math.round(16 * scaleFactor)
+    ctx.save()
+    roundedRectPath(ctx, mx, my, mediaW, mediaH, mediaR)
+    ctx.clip()
+    drawCoverOrEmeraldMesh(ctx, coverImg, mx, my, mediaW, mediaH, videoEl)
+    if (
+      videoEl &&
+      state.socialVideoShowProgress &&
+      frameContext?.videoProgress !== undefined
+    ) {
+      const barH = Math.max(2, Math.round(3 * scaleFactor))
+      ctx.fillStyle = "rgba(255,255,255,0.28)"
+      ctx.fillRect(mx, my + mediaH - barH, mediaW, barH)
+      ctx.fillStyle = platform.accent
+      ctx.fillRect(
+        mx,
+        my + mediaH - barH,
+        mediaW * Math.max(0, Math.min(1, frameContext.videoProgress)),
+        barH
+      )
+    }
+    ctx.restore()
+
+    ctx.lineWidth = Math.max(1, scaleFactor)
+    ctx.strokeStyle = isDarkSurface ? "rgba(255,255,255,0.12)" : "rgba(9,9,11,0.08)"
+    roundedRectPath(ctx, mx, my, mediaW, mediaH, mediaR)
+    ctx.stroke()
+
+    // Metrics row
+    if (stats.length > 0) {
+      const sy = cy + statsRelY
+      ctx.fillStyle = isLightSurface ? "rgba(228,228,231,0.9)" : "rgba(255,255,255,0.1)"
+      ctx.fillRect(mx, sy, mediaW, 1)
+      const colW = mediaW / stats.length
+      stats.forEach((stat, idx) => {
+        const colX = mx + colW * idx
+        ctx.font = `700 ${Math.round(12 * scaleFactor)}px "Instrument Sans", sans-serif`
+        ctx.fillStyle = fg
+        ctx.textBaseline = "middle"
+        const valText = `${stat.value} `
+        ctx.fillText(valText, colX, sy + statsH / 2 + Math.round(2 * scaleFactor))
+        const vw = ctx.measureText(valText).width
+        ctx.font = `500 ${Math.round(11 * scaleFactor)}px "DM Sans", sans-serif`
+        ctx.fillStyle = mutedFg
+        ctx.fillText(
+          stat.label,
+          colX + vw,
+          sy + statsH / 2 + Math.round(2 * scaleFactor),
+          Math.max(20, colW - vw - 6)
+        )
+      })
+    }
+
+    // Footer CTA row
+    const fy = cy + footerRelY
+    ctx.fillStyle = isLightSurface ? "rgba(228,228,231,0.9)" : "rgba(255,255,255,0.1)"
+    ctx.fillRect(mx, fy, mediaW, 1)
+    ctx.font = `500 ${Math.round(10.5 * scaleFactor)}px ui-monospace, monospace`
+    ctx.fillStyle = mutedFg
+    ctx.textBaseline = "middle"
+    ctx.textAlign = "left"
+    ctx.fillText(displayUrl, mx, fy + footerH / 2 + Math.round(2 * scaleFactor), mediaW * 0.55)
+
+    const pillW = Math.round(98 * scaleFactor)
+    const pillH = Math.round(24 * scaleFactor)
+    const pillX = mx + mediaW - pillW
+    const pillY = fy + Math.round(6 * scaleFactor)
+    roundedRectPath(ctx, pillX, pillY, pillW, pillH, 999)
+    ctx.fillStyle = platform.accent
+    ctx.fill()
+    ctx.font = `600 ${Math.round(10.5 * scaleFactor)}px "DM Sans", sans-serif`
+    ctx.fillStyle = "#FFFFFF"
+    ctx.textAlign = "center"
+    ctx.fillText(
+      state.socialCtaLabel || platform.defaultCta,
+      pillX + pillW / 2,
+      pillY + pillH / 2 + 0.5,
+      pillW - 12
+    )
+    ctx.textAlign = "left"
+
+    ctx.lineWidth = Math.max(1, scaleFactor)
+    ctx.strokeStyle = isDarkSurface ? "rgba(255,255,255,0.14)" : "rgba(9,9,11,0.09)"
+    roundedRectPath(ctx, cx, cy, cardW, cardH, cardR)
+    ctx.stroke()
+    ctx.restore()
+    return
+  }
 
   const cardW = isPill
     ? Math.round(width * 0.86 * userScale)
@@ -2618,7 +3004,7 @@ async function drawSocialMode(
     }
   } else {
     if (isFullCover) {
-      drawCoverOrEmeraldMesh(ctx, coverImg, cx, cy, cardW, cardH)
+      drawCoverOrEmeraldMesh(ctx, coverImg, cx, cy, cardW, cardH, videoEl)
       const scrim = ctx.createLinearGradient(cx, cy, cx, cy + cardH)
       scrim.addColorStop(0, "rgba(0,0,0,0.04)")
       scrim.addColorStop(0.44, "rgba(0,0,0,0.26)")
@@ -2689,7 +3075,15 @@ async function drawSocialMode(
         Math.round(20 * scaleFactor)
       )
       ctx.clip()
-      drawCoverOrEmeraldMesh(ctx, coverImg, bannerX, bannerY, bannerW, bannerH)
+      drawCoverOrEmeraldMesh(
+        ctx,
+        coverImg,
+        bannerX,
+        bannerY,
+        bannerW,
+        bannerH,
+        videoEl
+      )
       ctx.restore()
 
       if (state.socialShowQr) {
@@ -3235,31 +3629,16 @@ function drawSpotlightOverlay(
   ctx.restore()
 }
 
-export async function renderStudioToCanvas(
-  state: StudioState,
-  options: { scale: ExportScale; format: ExportFormat }
-): Promise<HTMLCanvasElement> {
-  const { width: logicalW, height: logicalH } = resolveAspectDimensions(state)
-  const scale = options.scale
-  const canvas = document.createElement("canvas")
-  canvas.width = logicalW * scale
-  canvas.height = logicalH * scale
-
-  const ctx = canvas.getContext("2d")
-  if (!ctx) {
-    throw new Error("Canvas 2D context is not available in this browser.")
-  }
-
-  ctx.save()
-  ctx.scale(scale, scale)
-
-  const outerRadius = getOuterBorderRadius(state.borderStyle, logicalW, logicalH)
-  if (outerRadius > 0) {
-    roundedRectPath(ctx, 0, 0, logicalW, logicalH, outerRadius)
-    ctx.clip()
-  }
-
-  await drawBackground(ctx, state, logicalW, logicalH, options.format)
+export async function preloadStudioAssets(
+  state: StudioState
+): Promise<StudioPreloadedAssets> {
+  const bgSrc =
+    state.backgroundType === "image" || state.backgroundType === "unsplash"
+      ? state.backgroundImageUrl ||
+        (state.backgroundType === "unsplash"
+          ? resolveUnsplashPhotoUrl(state.unsplashPhotoId)
+          : "")
+      : ""
 
   const faviconCandidates = [
     state.customFaviconUrl,
@@ -3271,9 +3650,117 @@ export async function renderStudioToCanvas(
       (state.mode === "web" &&
         state.browserChrome !== "mobile" &&
         (state.webLayout === "tab" || state.browserChrome === "chrome")))
-  const faviconImg = needsFavicon
-    ? await loadFaviconWithBudget(faviconCandidates)
+
+  const isDarkChrome = state.chromeTheme === "dark"
+  const fullPageParam = state.webScrollEnabled ? "&fullPage=true" : ""
+  const themedScreenshotUrl = state.metadata?.screenshotUrl
+    ? `${state.metadata.screenshotUrl}${state.metadata.screenshotUrl.includes("?") ? "&" : "?"}theme=${isDarkChrome ? "dark" : "light"}${fullPageParam}`
     : null
+  const desktopShotSrc =
+    state.mode === "web" && state.webLayout !== "tab"
+      ? state.customScreenshotUrl ||
+        themedScreenshotUrl ||
+        state.metadata?.ogImageUrl ||
+        null
+      : null
+  const mobileShotSrc =
+    state.mode === "web" && state.webLayout === "duo"
+      ? state.customMobileScreenshotUrl ||
+        (state.metadata?.screenshotUrl
+          ? `${state.metadata.screenshotUrl}${state.metadata.screenshotUrl.includes("?") ? "&" : "?"}theme=${isDarkChrome ? "dark" : "light"}&viewport=mobile${fullPageParam}`
+          : null)
+      : null
+
+  const avatarSrc =
+    state.mode === "social"
+      ? state.socialAvatarUrl || state.metadata?.avatarUrl || null
+      : null
+  const coverSrc =
+    state.mode === "social" && state.socialCardStyle !== "pill"
+      ? state.socialCoverUrl ||
+        state.metadata?.videoPosterUrl ||
+        state.metadata?.postMediaImageUrl ||
+        state.metadata?.coverUrl ||
+        null
+      : null
+
+  const [bgImg, faviconImg, shotImg, mobileShotImg, avatarImg, coverImg] =
+    await Promise.all([
+      bgSrc ? loadImageSafe(bgSrc) : Promise.resolve(null),
+      needsFavicon ? loadFaviconWithBudget(faviconCandidates) : Promise.resolve(null),
+      desktopShotSrc ? loadImageSafe(desktopShotSrc) : Promise.resolve(null),
+      mobileShotSrc ? loadImageSafe(mobileShotSrc) : Promise.resolve(null),
+      avatarSrc ? loadImageSafe(avatarSrc) : Promise.resolve(null),
+      coverSrc ? loadImageSafe(coverSrc) : Promise.resolve(null),
+    ])
+
+  return {
+    bgImg,
+    faviconImg,
+    shotImg,
+    mobileShotImg,
+    avatarImg,
+    coverImg,
+  }
+}
+
+export async function renderStudioToCanvas(
+  state: StudioState,
+  options: {
+    scale: ExportScale
+    format: ExportFormat
+    frameContext?: StudioFrameContext
+    targetCanvas?: HTMLCanvasElement
+  }
+): Promise<HTMLCanvasElement> {
+  const { width: logicalW, height: logicalH } = resolveAspectDimensions(state)
+  const scale = options.scale
+  const canvas = options.targetCanvas ?? document.createElement("canvas")
+  const targetW = logicalW * scale
+  const targetH = logicalH * scale
+  if (canvas.width !== targetW) canvas.width = targetW
+  if (canvas.height !== targetH) canvas.height = targetH
+
+  const ctx = canvas.getContext("2d")
+  if (!ctx) {
+    throw new Error("Canvas 2D context is not available in this browser.")
+  }
+
+  ctx.clearRect(0, 0, canvas.width, canvas.height)
+  ctx.save()
+  ctx.scale(scale, scale)
+
+  const outerRadius = getOuterBorderRadius(state.borderStyle, logicalW, logicalH)
+  if (outerRadius > 0) {
+    roundedRectPath(ctx, 0, 0, logicalW, logicalH, outerRadius)
+    ctx.clip()
+  }
+
+  await drawBackground(
+    ctx,
+    state,
+    logicalW,
+    logicalH,
+    options.format,
+    options.frameContext?.preloaded?.bgImg
+  )
+
+  const faviconCandidates = [
+    state.customFaviconUrl,
+    state.metadata?.faviconUrl,
+  ].filter((v): v is string => Boolean(v))
+  const needsFavicon =
+    faviconCandidates.length > 0 &&
+    (state.showCornerIcon ||
+      (state.mode === "web" &&
+        state.browserChrome !== "mobile" &&
+        (state.webLayout === "tab" || state.browserChrome === "chrome")))
+  const faviconImg =
+    options.frameContext?.preloaded?.faviconImg !== undefined
+      ? options.frameContext.preloaded.faviconImg
+      : needsFavicon
+        ? await loadFaviconWithBudget(faviconCandidates)
+        : null
 
   drawPosterOverlays(ctx, state, logicalW, logicalH, faviconImg)
 
@@ -3286,9 +3773,22 @@ export async function renderStudioToCanvas(
   }
 
   if (state.mode === "web") {
-    await drawWebMode(ctx, state, logicalW, logicalH, faviconImg)
+    await drawWebMode(
+      ctx,
+      state,
+      logicalW,
+      logicalH,
+      faviconImg,
+      options.frameContext
+    )
   } else if (state.mode === "social") {
-    await drawSocialMode(ctx, state, logicalW, logicalH)
+    await drawSocialMode(
+      ctx,
+      state,
+      logicalW,
+      logicalH,
+      options.frameContext
+    )
   } else {
     drawCodeMode(ctx, state, logicalW, logicalH)
   }

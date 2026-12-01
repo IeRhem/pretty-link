@@ -11,16 +11,22 @@ import {
   IconCopy,
   IconLayoutSidebarLeftCollapse,
   IconLink,
+  IconMovie,
   IconPhoto,
   IconPhotoUp,
+  IconPlayerPause,
+  IconPlayerPlay,
+  IconRotateClockwise,
   IconSparkles,
   IconTrash,
   IconUser,
+  IconVideo,
 } from "@tabler/icons-react"
 import { AspectRatioPicker } from "@/components/studio/aspect-ratio-picker"
 import { BackgroundControls } from "@/components/studio/background-controls"
 import { SocialPlatformIcon } from "@/components/studio/social-platform-icon"
 import { resolveTabAccentColor } from "@/components/studio/web-mockup-card"
+import { resolveActiveSocialVideoUrl } from "@/lib/motion-utils"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -54,6 +60,9 @@ import type {
   CodeLanguageId,
   CornerIconPosition,
   PosterHeadlineAlign,
+  ScrollEasingMode,
+  ScrollMotionMode,
+  ScrollSpeedPreset,
   SocialCardStyle,
   StudioMode,
   StudioState,
@@ -102,6 +111,17 @@ export function ControlSidebar({
   state,
   isFetching,
   copiedImage,
+  motionPlaying = true,
+  autoScrollDurationSec = null,
+  scrollReachedEnd = false,
+  isRecordingScroll = false,
+  scrollScrubPct = null,
+  onScrollScrubChange,
+  onReplayMotion,
+  onReRecordScroll,
+  onToggleMotionPlaying,
+  onOpenAnimatedExport,
+  onUploadSocialVideo,
   onChange,
   onFetchUrl,
   onOpenExport,
@@ -116,6 +136,17 @@ export function ControlSidebar({
   state: StudioState
   isFetching: boolean
   copiedImage: boolean
+  motionPlaying?: boolean
+  autoScrollDurationSec?: number | null
+  scrollReachedEnd?: boolean
+  isRecordingScroll?: boolean
+  scrollScrubPct?: number | null
+  onScrollScrubChange?: (pct: number | null) => void
+  onReplayMotion?: () => void
+  onReRecordScroll?: () => void
+  onToggleMotionPlaying?: () => void
+  onOpenAnimatedExport?: () => void
+  onUploadSocialVideo?: (file: File) => void
   onChange: (patch: Partial<StudioState>) => void
   onFetchUrl: (urlOverride?: string) => void
   onOpenExport: () => void
@@ -134,6 +165,7 @@ export function ControlSidebar({
   const faviconInputRef = React.useRef<HTMLInputElement>(null)
   const avatarInputRef = React.useRef<HTMLInputElement>(null)
   const coverInputRef = React.useRef<HTMLInputElement>(null)
+  const socialVideoInputRef = React.useRef<HTMLInputElement>(null)
   const uploadRequestTokensRef = React.useRef<Record<UploadField, number>>({
     customScreenshotUrl: 0,
     customMobileScreenshotUrl: 0,
@@ -152,6 +184,9 @@ export function ControlSidebar({
   const changelogHighlightsTextareaId = React.useId()
   const headlineTextLabelId = React.useId()
   const footerSignatureLabelId = React.useId()
+  const webScrollLabelId = React.useId()
+  const socialVideoSoundLabelId = React.useId()
+  const socialVideoProgressLabelId = React.useId()
 
   const handleDataUrlUpload = (
     file: File | undefined,
@@ -761,6 +796,371 @@ export function ControlSidebar({
                             )}
                           </div>
                         )}
+
+                        {/* Site Scroll Recording */}
+                        <div className="space-y-2 rounded-xl border border-border/70 bg-background/40 p-2.5">
+                          <div className="flex items-center justify-between">
+                            <div className="flex items-center gap-1.5">
+                              <IconMovie className="size-3.5 text-primary" aria-hidden="true" />
+                              <Label
+                                id={webScrollLabelId}
+                                className="text-xs font-medium text-foreground"
+                              >
+                                Simulate Site Scroll
+                              </Label>
+                            </div>
+                            <Switch
+                              aria-labelledby={webScrollLabelId}
+                              checked={state.webScrollEnabled}
+                              onCheckedChange={(checked) =>
+                                onChange({ webScrollEnabled: checked })
+                              }
+                            />
+                          </div>
+
+                          {state.webScrollEnabled && (
+                            <div className="space-y-2.5 pt-1">
+                              {!state.customScreenshotUrl &&
+                                (isRecordingScroll || onReRecordScroll) && (
+                                  <div className="flex items-center justify-between gap-2 rounded-lg border border-border/60 bg-background/50 px-2 py-1 text-[10.5px]">
+                                    {isRecordingScroll ? (
+                                      <span className="inline-flex items-center gap-1.5 font-medium text-primary">
+                                        <Spinner className="size-3" />
+                                        Recording live site scroll…
+                                      </span>
+                                    ) : (
+                                      <span className="text-muted-foreground">
+                                        Live scroll recording ready
+                                      </span>
+                                    )}
+                                    {onReRecordScroll && (
+                                      <button
+                                        type="button"
+                                        disabled={isRecordingScroll}
+                                        onClick={onReRecordScroll}
+                                        className="font-semibold text-primary transition-opacity hover:underline disabled:opacity-45"
+                                      >
+                                        Re-record
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
+
+                              <div className="space-y-1">
+                                <Label className="text-[10.5px] text-muted-foreground">
+                                  Motion Style
+                                </Label>
+                                <div className="grid grid-cols-3 gap-1 rounded-xl bg-background/50 p-1 ring-1 ring-border/70">
+                                  {(
+                                    [
+                                      { id: "down-once", label: "Stop at End" },
+                                      { id: "down-up", label: "Down & Up" },
+                                      { id: "down-loop", label: "Loop" },
+                                    ] as Array<{ id: ScrollMotionMode; label: string }>
+                                  ).map((opt) => (
+                                    <button
+                                      key={opt.id}
+                                      type="button"
+                                      onClick={() => {
+                                        onScrollScrubChange?.(null)
+                                        onChange({ webScrollMode: opt.id })
+                                      }}
+                                      className={cn(
+                                        "rounded-lg py-1 text-[10px] font-medium transition-colors",
+                                        state.webScrollMode === opt.id
+                                          ? "bg-card text-foreground shadow-2xs ring-1 ring-border"
+                                          : "text-muted-foreground hover:text-foreground"
+                                      )}
+                                    >
+                                      {opt.label}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+
+                              <div className="grid grid-cols-2 gap-1 rounded-xl bg-background/50 p-1 ring-1 ring-border/70">
+                                {(
+                                  [
+                                    { id: "smooth", label: "Smooth Ease" },
+                                    { id: "linear", label: "Linear" },
+                                  ] as Array<{ id: ScrollEasingMode; label: string }>
+                                ).map((opt) => (
+                                  <button
+                                    key={opt.id}
+                                    type="button"
+                                    onClick={() =>
+                                      onChange({ webScrollEasing: opt.id })
+                                    }
+                                    className={cn(
+                                      "rounded-lg py-1 text-[10px] font-medium transition-colors",
+                                      state.webScrollEasing === opt.id
+                                        ? "bg-card text-foreground shadow-2xs ring-1 ring-border"
+                                        : "text-muted-foreground hover:text-foreground"
+                                    )}
+                                  >
+                                    {opt.label}
+                                  </button>
+                                ))}
+                              </div>
+
+                              {/* Auto (End of Page) vs Custom Duration */}
+                              <div className="space-y-1.5">
+                                <div className="flex items-center justify-between text-[10.5px] text-muted-foreground">
+                                  <span>Duration</span>
+                                  {state.webScrollAutoDuration &&
+                                    autoScrollDurationSec !== null && (
+                                      <span className="rounded-md bg-primary/12 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-primary tabular-nums">
+                                        Auto · ~{autoScrollDurationSec}s
+                                      </span>
+                                    )}
+                                </div>
+                                <div className="grid grid-cols-2 gap-1 rounded-xl bg-background/50 p-1 ring-1 ring-border/70">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onChange({ webScrollAutoDuration: true })
+                                    }
+                                    className={cn(
+                                      "rounded-lg py-1 text-[10px] font-medium transition-colors",
+                                      state.webScrollAutoDuration
+                                        ? "bg-card text-foreground shadow-2xs ring-1 ring-border"
+                                        : "text-muted-foreground hover:text-foreground"
+                                    )}
+                                  >
+                                    Auto (End of Page)
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onChange({ webScrollAutoDuration: false })
+                                    }
+                                    className={cn(
+                                      "rounded-lg py-1 text-[10px] font-medium transition-colors",
+                                      !state.webScrollAutoDuration
+                                        ? "bg-card text-foreground shadow-2xs ring-1 ring-border"
+                                        : "text-muted-foreground hover:text-foreground"
+                                    )}
+                                  >
+                                    Custom
+                                  </button>
+                                </div>
+
+                                {state.webScrollAutoDuration ? (
+                                  <div className="grid grid-cols-3 gap-1 rounded-xl bg-background/50 p-1 ring-1 ring-border/70">
+                                    {(
+                                      [
+                                        { id: "slow", label: "Slow" },
+                                        { id: "normal", label: "Normal" },
+                                        { id: "fast", label: "Fast" },
+                                      ] as Array<{ id: ScrollSpeedPreset; label: string }>
+                                    ).map((opt) => (
+                                      <button
+                                        key={opt.id}
+                                        type="button"
+                                        onClick={() =>
+                                          onChange({ webScrollSpeed: opt.id })
+                                        }
+                                        className={cn(
+                                          "rounded-lg py-1 text-[10px] font-medium transition-colors",
+                                          state.webScrollSpeed === opt.id
+                                            ? "bg-card text-foreground shadow-2xs ring-1 ring-border"
+                                            : "text-muted-foreground hover:text-foreground"
+                                        )}
+                                      >
+                                        {opt.label}
+                                      </button>
+                                    ))}
+                                  </div>
+                                ) : (
+                                  <div className="space-y-1 pt-0.5">
+                                    <div className="flex justify-between text-[11px] text-muted-foreground">
+                                      <span>Custom Duration</span>
+                                      <span className="font-mono tabular-nums">
+                                        {state.webScrollDuration}s
+                                      </span>
+                                    </div>
+                                    <Slider
+                                      min={2}
+                                      max={20}
+                                      step={0.5}
+                                      value={[state.webScrollDuration]}
+                                      onValueChange={(v) =>
+                                        onChange({
+                                          webScrollDuration: Array.isArray(v)
+                                            ? (v[0] ?? 5)
+                                            : v,
+                                        })
+                                      }
+                                    />
+                                  </div>
+                                )}
+                              </div>
+
+                              {/* Scroll Range (Start % -> End %) */}
+                              <div className="space-y-1.5 rounded-lg border border-border/60 bg-background/40 p-2">
+                                <div className="flex items-center justify-between text-[10.5px] text-muted-foreground">
+                                  <span>Scroll Range</span>
+                                  <span className="font-mono tabular-nums">
+                                    {state.webScrollStartPct}% → {state.webScrollEndPct}%
+                                  </span>
+                                </div>
+                                <div className="grid grid-cols-2 gap-2.5">
+                                  <div className="space-y-1">
+                                    <div className="flex justify-between text-[10px] text-muted-foreground">
+                                      <span>Start</span>
+                                      <span className="font-mono tabular-nums">
+                                        {state.webScrollStartPct}%
+                                      </span>
+                                    </div>
+                                    <Slider
+                                      min={0}
+                                      max={90}
+                                      step={5}
+                                      value={[state.webScrollStartPct]}
+                                      onValueChange={(v) => {
+                                        const raw = Array.isArray(v) ? (v[0] ?? 0) : v
+                                        const nextStart = Math.min(
+                                          raw,
+                                          Math.max(0, state.webScrollEndPct - 5)
+                                        )
+                                        onChange({ webScrollStartPct: nextStart })
+                                        onScrollScrubChange?.(nextStart)
+                                      }}
+                                    />
+                                  </div>
+                                  <div className="space-y-1">
+                                    <div className="flex justify-between text-[10px] text-muted-foreground">
+                                      <span>End</span>
+                                      <span className="font-mono tabular-nums">
+                                        {state.webScrollEndPct}%
+                                      </span>
+                                    </div>
+                                    <Slider
+                                      min={10}
+                                      max={100}
+                                      step={5}
+                                      value={[state.webScrollEndPct]}
+                                      onValueChange={(v) => {
+                                        const raw = Array.isArray(v)
+                                          ? (v[0] ?? 100)
+                                          : v
+                                        const nextEnd = Math.max(
+                                          raw,
+                                          Math.min(100, state.webScrollStartPct + 5)
+                                        )
+                                        onChange({ webScrollEndPct: nextEnd })
+                                        onScrollScrubChange?.(nextEnd)
+                                      }}
+                                    />
+                                  </div>
+                                </div>
+
+                                {onScrollScrubChange && (
+                                  <div className="space-y-1 border-t border-border/50 pt-1.5">
+                                    <div className="flex items-center justify-between text-[10px] text-muted-foreground">
+                                      <span>Scrub Preview</span>
+                                      <div className="flex items-center gap-1.5">
+                                        <span className="font-mono tabular-nums">
+                                          {scrollScrubPct !== null
+                                            ? `${scrollScrubPct}%`
+                                            : "Playing"}
+                                        </span>
+                                        {scrollScrubPct !== null && (
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              onScrollScrubChange(null)
+                                              onReplayMotion?.()
+                                            }}
+                                            className="font-semibold text-primary hover:underline"
+                                          >
+                                            Live
+                                          </button>
+                                        )}
+                                      </div>
+                                    </div>
+                                    <Slider
+                                      min={state.webScrollStartPct}
+                                      max={state.webScrollEndPct}
+                                      step={1}
+                                      value={[
+                                        scrollScrubPct !== null
+                                          ? Math.max(
+                                              state.webScrollStartPct,
+                                              Math.min(
+                                                state.webScrollEndPct,
+                                                scrollScrubPct
+                                              )
+                                            )
+                                          : state.webScrollStartPct,
+                                      ]}
+                                      onValueChange={(v) => {
+                                        const next = Array.isArray(v)
+                                          ? (v[0] ?? state.webScrollStartPct)
+                                          : v
+                                        onScrollScrubChange(next)
+                                      }}
+                                    />
+                                  </div>
+                                )}
+                              </div>
+
+                              <div className="flex gap-1.5 pt-0.5">
+                                {state.webScrollMode === "down-once" &&
+                                scrollReachedEnd &&
+                                onReplayMotion ? (
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    className="h-7 px-2.5 text-[11px]"
+                                    onClick={onReplayMotion}
+                                  >
+                                    <IconRotateClockwise className="size-3" />
+                                    Replay
+                                  </Button>
+                                ) : (
+                                  onToggleMotionPlaying && (
+                                    <Button
+                                      type="button"
+                                      variant="outline"
+                                      size="sm"
+                                      className="h-7 px-2.5 text-[11px]"
+                                      onClick={() => {
+                                        onScrollScrubChange?.(null)
+                                        onToggleMotionPlaying()
+                                      }}
+                                    >
+                                      {motionPlaying && scrollScrubPct === null ? (
+                                        <IconPlayerPause className="size-3" />
+                                      ) : (
+                                        <IconPlayerPlay className="size-3" />
+                                      )}
+                                      {motionPlaying && scrollScrubPct === null
+                                        ? "Pause"
+                                        : "Play"}
+                                    </Button>
+                                  )
+                                )}
+                                {onOpenAnimatedExport && (
+                                  <Button
+                                    type="button"
+                                    variant="secondary"
+                                    size="sm"
+                                    className="h-7 flex-1 text-[11px] font-semibold"
+                                    onClick={() => {
+                                      onScrollScrubChange?.(null)
+                                      onOpenAnimatedExport()
+                                    }}
+                                  >
+                                    <IconVideo className="size-3 text-primary" />
+                                    Choose Format & Export
+                                  </Button>
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </div>
                       </div>
                     </div>
                   )}
@@ -810,11 +1210,12 @@ export function ControlSidebar({
                     <Label className="text-[11px] text-muted-foreground">
                       Card Style
                     </Label>
-                    <div className="grid grid-cols-5 gap-1 rounded-xl bg-background/50 p-1 ring-1 ring-border/70">
+                    <div className="grid grid-cols-3 gap-1 rounded-xl bg-background/50 p-1 ring-1 ring-border/70">
                       {(
                         [
                           { id: "elevated", label: "Split" },
                           { id: "glass", label: "Cover" },
+                          { id: "post", label: "Post" },
                           { id: "bento", label: "Bento" },
                           { id: "browser", label: "Web" },
                           { id: "pill", label: "Pill" },
@@ -1008,6 +1409,165 @@ export function ControlSidebar({
                         )}
                       </div>
                     </div>
+                  </div>
+
+                  {/* Post Video Preview */}
+                  <div className="space-y-2 rounded-xl border border-border/70 bg-background/40 p-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <IconVideo className="size-3.5 text-primary" aria-hidden="true" />
+                        <Label className="text-xs font-medium text-foreground">
+                          Post Video
+                        </Label>
+                      </div>
+                      {state.metadata?.videoUrl && !state.socialVideoUrl && (
+                        <span className="rounded-md bg-primary/15 px-1.5 py-0.5 text-[10px] font-semibold text-primary">
+                          Auto-detected
+                        </span>
+                      )}
+                    </div>
+
+                    <input
+                      ref={socialVideoInputRef}
+                      type="file"
+                      accept="video/mp4,video/webm,video/quicktime"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0]
+                        e.target.value = ""
+                        if (file) {
+                          onUploadSocialVideo?.(file)
+                        }
+                      }}
+                    />
+
+                    <div className="flex gap-1.5">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="flex-1 text-xs"
+                        onClick={() => socialVideoInputRef.current?.click()}
+                      >
+                        <IconVideo />
+                        {state.socialVideoUrl ? "Replace Video" : "Upload Video"}
+                      </Button>
+                      {(state.socialVideoUrl || state.metadata?.videoUrl) && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-sm"
+                          onClick={() => onChange({ socialVideoUrl: "" })}
+                          aria-label="Clear custom video"
+                          disabled={!state.socialVideoUrl}
+                        >
+                          <IconTrash />
+                        </Button>
+                      )}
+                    </div>
+
+                    <Input
+                      value={
+                        state.socialVideoUrl.startsWith("blob:")
+                          ? ""
+                          : state.socialVideoUrl
+                      }
+                      onChange={(e) =>
+                        onChange({ socialVideoUrl: e.target.value })
+                      }
+                      placeholder="Or paste direct .mp4 / .webm URL…"
+                      aria-label="Direct video URL"
+                      className="h-8 font-mono text-[11px]"
+                    />
+
+                    {resolveActiveSocialVideoUrl(state) && (
+                      <div className="space-y-2 pt-0.5">
+                        <div className="space-y-1">
+                          <div className="flex justify-between text-[11px] text-muted-foreground">
+                            <span>Export Clip Length</span>
+                            <span className="font-mono tabular-nums">
+                              {state.socialVideoDuration}s
+                            </span>
+                          </div>
+                          <Slider
+                            min={2}
+                            max={15}
+                            step={1}
+                            value={[state.socialVideoDuration]}
+                            onValueChange={(v) =>
+                              onChange({
+                                socialVideoDuration: Array.isArray(v)
+                                  ? (v[0] ?? 6)
+                                  : v,
+                              })
+                            }
+                          />
+                        </div>
+
+                        <div className="flex items-center justify-between">
+                          <Label
+                            id={socialVideoSoundLabelId}
+                            className="text-[11px] text-muted-foreground"
+                          >
+                            Preview Sound
+                          </Label>
+                          <Switch
+                            aria-labelledby={socialVideoSoundLabelId}
+                            checked={!state.socialVideoMuted}
+                            onCheckedChange={(checked) =>
+                              onChange({ socialVideoMuted: !checked })
+                            }
+                          />
+                        </div>
+
+                        <div className="flex items-center justify-between">
+                          <Label
+                            id={socialVideoProgressLabelId}
+                            className="text-[11px] text-muted-foreground"
+                          >
+                            Video Progress Bar
+                          </Label>
+                          <Switch
+                            aria-labelledby={socialVideoProgressLabelId}
+                            checked={state.socialVideoShowProgress}
+                            onCheckedChange={(checked) =>
+                              onChange({ socialVideoShowProgress: checked })
+                            }
+                          />
+                        </div>
+
+                        <div className="flex gap-1.5 pt-0.5">
+                          {onToggleMotionPlaying && (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="h-7 px-2.5 text-[11px]"
+                              onClick={onToggleMotionPlaying}
+                            >
+                              {motionPlaying ? (
+                                <IconPlayerPause className="size-3" />
+                              ) : (
+                                <IconPlayerPlay className="size-3" />
+                              )}
+                              {motionPlaying ? "Pause" : "Play"}
+                            </Button>
+                          )}
+                          {onOpenAnimatedExport && (
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="sm"
+                              className="h-7 flex-1 text-[11px] font-semibold"
+                              onClick={onOpenAnimatedExport}
+                            >
+                              <IconMovie className="size-3 text-primary" />
+                              Export Animation
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   <div className="flex items-center justify-between pt-0.5">

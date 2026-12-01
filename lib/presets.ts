@@ -1148,7 +1148,7 @@ const PRESET_PATCH_SCHEMA: Record<
   showCalloutBadge: "boolean",
   calloutText: "string",
   calloutPosition: new Set(["top-left", "top-center", "top-right"]),
-  socialCardStyle: new Set(["glass", "elevated", "browser", "pill", "bento"]),
+  socialCardStyle: new Set(["glass", "elevated", "browser", "pill", "bento", "post"]),
   socialCardTheme: new Set(["light", "dark", "glass"]),
   socialVerified: "boolean",
   socialShowQr: "boolean",

@@ -13,6 +13,10 @@ export function formatDisplayUrl(raw: string): string {
   return trimmed.replace(/^https?:\/\//i, "").replace(/\/+$/, "")
 }
 
+export function isPrivateOrBlockedAddress(hostOrIp: string): boolean {
+  return isPrivateOrBlockedHostname(hostOrIp)
+}
+
 function isPrivateOrBlockedHostname(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, "")
   if (!host) return true
@@ -148,6 +152,20 @@ export function toImageProxyUrl(remoteUrl: string | null | undefined): string | 
   return `/api/image-proxy?url=${encodeURIComponent(check.url.toString())}`
 }
 
+export function toVideoProxyUrl(remoteUrl: string | null | undefined): string | null {
+  if (!remoteUrl) return null
+  if (
+    remoteUrl.startsWith("/api/video-proxy?") ||
+    remoteUrl.startsWith("blob:") ||
+    remoteUrl.startsWith("data:")
+  ) {
+    return remoteUrl
+  }
+  const check = validatePublicUrl(remoteUrl)
+  if (!check.ok) return null
+  return `/api/video-proxy?url=${encodeURIComponent(check.url.toString())}`
+}
+
 function toBase64Url(str: string): string {
   const bytes = new TextEncoder().encode(str)
   let binary = ""
@@ -209,6 +227,14 @@ export function encodeShareState(state: StudioState): string {
     customMobileScreenshotUrl: state.customMobileScreenshotUrl.startsWith("data:")
       ? ""
       : state.customMobileScreenshotUrl,
+    webScrollEnabled: state.webScrollEnabled,
+    webScrollDuration: state.webScrollDuration,
+    webScrollAutoDuration: state.webScrollAutoDuration,
+    webScrollSpeed: state.webScrollSpeed,
+    webScrollStartPct: state.webScrollStartPct,
+    webScrollEndPct: state.webScrollEndPct,
+    webScrollMode: state.webScrollMode,
+    webScrollEasing: state.webScrollEasing,
     showSpotlight: state.showSpotlight,
     spotlightX: state.spotlightX,
     spotlightY: state.spotlightY,
@@ -259,6 +285,14 @@ export function encodeShareState(state: StudioState): string {
       : state.socialCoverUrl,
     socialVerified: state.socialVerified,
     socialShowQr: state.socialShowQr,
+    socialVideoUrl:
+      state.socialVideoUrl.startsWith("blob:") ||
+      state.socialVideoUrl.startsWith("data:")
+        ? ""
+        : state.socialVideoUrl,
+    socialVideoDuration: state.socialVideoDuration,
+    socialVideoMuted: state.socialVideoMuted,
+    socialVideoShowProgress: state.socialVideoShowProgress,
   }
   return toBase64Url(JSON.stringify(compact))
 }
@@ -331,8 +365,11 @@ const SHARE_ENUM_VALUES: Partial<
     "discord",
     "custom",
   ]),
-  socialCardStyle: new Set(["glass", "elevated", "browser", "pill", "bento"]),
+  socialCardStyle: new Set(["glass", "elevated", "browser", "pill", "bento", "post"]),
   socialCardTheme: new Set(["light", "dark", "glass"]),
+  webScrollMode: new Set(["down-up", "down-loop", "down-once"]),
+  webScrollEasing: new Set(["smooth", "linear"]),
+  webScrollSpeed: new Set(["slow", "normal", "fast"]),
 }
 
 export function decodeShareState(encoded: string): Partial<StudioState> | null {
@@ -372,6 +409,14 @@ export function decodeShareState(encoded: string): Partial<StudioState> | null {
             validated[key] = Math.max(10, Math.min(90, Math.round(val)))
           } else if (key === "spotlightDim") {
             validated[key] = Math.max(20, Math.min(85, Math.round(val)))
+          } else if (key === "webScrollDuration") {
+            validated[key] = Math.max(2, Math.min(20, val))
+          } else if (key === "webScrollStartPct") {
+            validated[key] = Math.max(0, Math.min(90, Math.round(val)))
+          } else if (key === "webScrollEndPct") {
+            validated[key] = Math.max(10, Math.min(100, Math.round(val)))
+          } else if (key === "socialVideoDuration") {
+            validated[key] = Math.max(2, Math.min(15, val))
           } else {
             validated[key] = val
           }

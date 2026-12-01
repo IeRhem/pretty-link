@@ -149,6 +149,13 @@ export function MockupFrame({
   state,
   isFetching = false,
   previewGeneration = 0,
+  motionPlaying = true,
+  scrollScrubPct = null,
+  scrollPlaybackNonce = 0,
+  scrollRecordRefreshNonce = 0,
+  onAutoDurationChange,
+  onScrollEnded,
+  onRecordingStatusChange,
   zoomMultiplier = 1,
   maxWidthPx = 560,
   maxHeightPx = 560,
@@ -158,6 +165,13 @@ export function MockupFrame({
   state: StudioState
   isFetching?: boolean
   previewGeneration?: number
+  motionPlaying?: boolean
+  scrollScrubPct?: number | null
+  scrollPlaybackNonce?: number
+  scrollRecordRefreshNonce?: number
+  onAutoDurationChange?: (sec: number | null) => void
+  onScrollEnded?: (ended: boolean) => void
+  onRecordingStatusChange?: (recording: boolean) => void
   zoomMultiplier?: number
   maxWidthPx?: number
   maxHeightPx?: number
@@ -490,6 +504,13 @@ export function MockupFrame({
                 logicalHeight={logicalH}
                 isFetching={isFetching}
                 previewGeneration={previewGeneration}
+                motionPlaying={motionPlaying}
+                scrollScrubPct={scrollScrubPct}
+                scrollPlaybackNonce={scrollPlaybackNonce}
+                scrollRecordRefreshNonce={scrollRecordRefreshNonce}
+                onAutoDurationChange={onAutoDurationChange}
+                onScrollEnded={onScrollEnded}
+                onRecordingStatusChange={onRecordingStatusChange}
               />
             ) : state.mode === "social" ? (
               <SocialMockupCard
@@ -497,6 +518,7 @@ export function MockupFrame({
                 logicalWidth={logicalW}
                 logicalHeight={logicalH}
                 previewGeneration={previewGeneration}
+                motionPlaying={motionPlaying}
               />
             ) : (
               <CodeMockupCard
