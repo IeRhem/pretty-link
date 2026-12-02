@@ -158,26 +158,31 @@ function parseHtmlMeta(html: string, baseUrl: URL) {
     }
   }
 
-  const rawOgVideo =
-    metaMap.get("og:video:secure_url") ??
-    metaMap.get("og:video:url") ??
-    metaMap.get("og:video") ??
-    metaMap.get("twitter:player:stream") ??
-    null
-  const videoType = (metaMap.get("og:video:type") ?? "").toLowerCase()
+  const ogVideoType = (metaMap.get("og:video:type") ?? "").toLowerCase()
+  const twitterStreamType = (
+    metaMap.get("twitter:player:stream:content_type") ?? ""
+  ).toLowerCase()
+  const videoCandidates: Array<{ raw: string | undefined; type: string }> = [
+    { raw: metaMap.get("og:video:secure_url"), type: ogVideoType },
+    { raw: metaMap.get("og:video:url"), type: ogVideoType },
+    { raw: metaMap.get("og:video"), type: ogVideoType },
+    { raw: metaMap.get("twitter:player:stream"), type: twitterStreamType || ogVideoType },
+  ]
 
   let videoUrl: string | null = null
-  if (rawOgVideo) {
+  for (const candidate of videoCandidates) {
+    if (!candidate.raw) continue
     try {
-      const resolvedVideo = new URL(rawOgVideo, baseUrl).toString()
+      const resolvedVideo = new URL(candidate.raw, baseUrl).toString()
       if (
         isDirectVideoUrl(resolvedVideo) ||
-        (videoType.startsWith("video/") && !videoType.includes("html"))
+        (candidate.type.startsWith("video/") && !candidate.type.includes("html"))
       ) {
         videoUrl = resolvedVideo
+        break
       }
     } catch {
-      videoUrl = null
+      // Try next candidate
     }
   }
 

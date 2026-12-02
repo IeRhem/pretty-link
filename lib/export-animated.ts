@@ -1,7 +1,8 @@
 import {
+  assembleGifStream,
   encodeAnimatedWebP,
   encodeApng,
-  encodeGif,
+  encodeGifFrameChunk,
 } from "@/lib/animated-encoders"
 import {
   getWebViewportDimensions,
@@ -17,6 +18,9 @@ import {
 import { resolveAspectDimensions } from "@/lib/presets"
 import type { AnimatedExportFormat, StudioState } from "@/lib/studio-types"
 import { formatDisplayUrl } from "@/lib/url-utils"
+
+const MAX_GIF_TOTAL_PIXELS = 180_000_000
+const MAX_ANIM_IMAGE_TOTAL_PIXELS = 320_000_000
 
 export interface AnimatedExportProgress {
   phase: "preparing" | "rendering" | "encoding"
@@ -53,23 +57,11 @@ export function getSupportedVideoMimeType(
         ? [
             "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
             "video/mp4;codecs=avc1,mp4a.40.2",
-            "video/mp4;codecs=avc1",
-            "video/mp4",
           ]
         : ["video/mp4;codecs=avc1.42E01E", "video/mp4;codecs=avc1", "video/mp4"]
       : includeAudio
-        ? [
-            "video/webm;codecs=vp9,opus",
-            "video/webm;codecs=vp8,opus",
-            "video/webm;codecs=vp9",
-            "video/webm;codecs=vp8",
-            "video/webm",
-          ]
-        : [
-            "video/webm;codecs=vp9",
-            "video/webm;codecs=vp8",
-            "video/webm",
-          ]
+        ? ["video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus"]
+        : ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"]
 
   for (const mime of candidates) {
     if (MediaRecorder.isTypeSupported(mime)) {
@@ -141,25 +133,146 @@ async function loadVideoElement(
 
 async function seekVideoTo(
   video: HTMLVideoElement,
-  targetTime: number
+  targetTime: number,
+  signal?: AbortSignal
 ): Promise<void> {
+  throwIfAborted(signal)
   const safeTarget = Math.max(0, targetTime)
   if (Math.abs(video.currentTime - safeTarget) < 0.001 && video.readyState >= 2) {
     return
   }
 
-  await new Promise<void>((resolve) => {
+  await new Promise<void>((resolve, reject) => {
     let done = false
+    const cleanup = () => {
+      clearTimeout(timer)
+      video.removeEventListener("seeked", onSeeked)
+      video.removeEventListener("canplay", onCanPlay)
+      video.removeEventListener("error", onError)
+      signal?.removeEventListener("abort", onAbort)
+    }
     const finish = () => {
       if (done) return
       done = true
-      clearTimeout(timer)
-      video.removeEventListener("seeked", finish)
+      cleanup()
       resolve()
     }
-    const timer = setTimeout(finish, 600)
-    video.addEventListener("seeked", finish, { once: true })
+    const fail = (err: Error) => {
+      if (done) return
+      done = true
+      cleanup()
+      reject(err)
+    }
+    const onSeeked = () => {
+      if (video.readyState >= 2) {
+        finish()
+      } else {
+        video.addEventListener("canplay", onCanPlay, { once: true })
+      }
+    }
+    const onCanPlay = () => {
+      if (video.readyState >= 2) finish()
+    }
+    const onError = () => {
+      fail(new Error("Video decoding failed while seeking frames."))
+    }
+    const onAbort = () => {
+      fail(new DOMException("Export cancelled", "AbortError"))
+    }
+    const timer = setTimeout(() => {
+      fail(new Error("Timed out waiting for video frame while exporting."))
+    }, 3_000)
+
+    if (signal?.aborted) {
+      onAbort()
+      return
+    }
+    signal?.addEventListener("abort", onAbort, { once: true })
+    video.addEventListener("seeked", onSeeked, { once: true })
+    video.addEventListener("error", onError, { once: true })
     video.currentTime = safeTarget
+  })
+}
+
+async function playVideoWithTimeout(
+  video: HTMLVideoElement,
+  signal?: AbortSignal,
+  timeoutMs = 4_000
+): Promise<void> {
+  throwIfAborted(signal)
+  let timer: ReturnType<typeof setTimeout> | null = null
+  let onAbort: (() => void) | null = null
+  const playPromise = video.play()
+  // Prevent unhandled rejection if abort/timeout settles first
+  playPromise.catch(() => {})
+  try {
+    await Promise.race([
+      playPromise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error("Timed out starting video playback for export.")),
+          timeoutMs
+        )
+        onAbort = () => reject(new DOMException("Export cancelled", "AbortError"))
+        signal?.addEventListener("abort", onAbort, { once: true })
+      }),
+    ])
+  } finally {
+    if (timer !== null) clearTimeout(timer)
+    if (onAbort) signal?.removeEventListener("abort", onAbort)
+  }
+}
+
+async function resumeAudioContextWithTimeout(
+  audioCtx: AudioContext,
+  signal?: AbortSignal,
+  timeoutMs = 3_000
+): Promise<void> {
+  if (audioCtx.state !== "suspended") return
+  throwIfAborted(signal)
+
+  await new Promise<void>((resolve, reject) => {
+    let settled = false
+    const cleanup = () => {
+      clearTimeout(timer)
+      signal?.removeEventListener("abort", onAbort)
+    }
+    const onAbort = () => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(new DOMException("Export cancelled", "AbortError"))
+    }
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(
+        new Error(
+          "Audio engine did not start in time. Retry without audio or interact with the page first."
+        )
+      )
+    }, timeoutMs)
+
+    signal?.addEventListener("abort", onAbort, { once: true })
+    audioCtx.resume().then(
+      () => {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolve()
+      },
+      (err) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(
+          err instanceof Error
+            ? err
+            : new Error("Could not resume audio context for export.")
+        )
+      }
+    )
   })
 }
 
@@ -222,32 +335,34 @@ export async function exportAnimatedStudioBlob(
     state.mode === "social" ? resolveActiveSocialVideoUrl(state) : ""
   const hasSocialVideo = Boolean(activeVideoUrl)
 
-  const [preloaded, videoElement] = await Promise.all([
-    preloadStudioAssets(state),
-    hasSocialVideo
-      ? loadVideoElement(activeVideoUrl, options.signal)
-      : Promise.resolve(null),
-  ])
-
+  let videoElement: HTMLVideoElement | null = null
   let audioCtx: AudioContext | null = null
   let captureStream: MediaStream | null = null
-  const renderCanvas = document.createElement("canvas")
-  const outputCanvas = needsEvenCrop
-    ? document.createElement("canvas")
-    : renderCanvas
-  if (needsEvenCrop) {
-    outputCanvas.width = outW
-    outputCanvas.height = outH
-  }
-  const outputCtx = outputCanvas.getContext("2d", {
-    willReadFrequently: options.format === "gif",
-  })
-  if (!outputCtx) {
-    throw new Error("Canvas 2D context is not available in this browser.")
-  }
 
   try {
+    const [preloaded, loadedVideo] = await Promise.all([
+      preloadStudioAssets(state, options.signal),
+      hasSocialVideo
+        ? loadVideoElement(activeVideoUrl, options.signal)
+        : Promise.resolve(null),
+    ])
+    videoElement = loadedVideo
     throwIfAborted(options.signal)
+
+    const renderCanvas = document.createElement("canvas")
+    const outputCanvas = needsEvenCrop
+      ? document.createElement("canvas")
+      : renderCanvas
+    if (needsEvenCrop) {
+      outputCanvas.width = outW
+      outputCanvas.height = outH
+    }
+    const outputCtx = outputCanvas.getContext("2d", {
+      willReadFrequently: options.format === "gif",
+    })
+    if (!outputCtx) {
+      throw new Error("Canvas 2D context is not available in this browser.")
+    }
 
     const fallbackDuration = options.durationSec ?? state.webScrollDuration ?? 5
     const rawVideoDuration =
@@ -303,7 +418,15 @@ export async function exportAnimatedStudioBlob(
       const mimeType = getSupportedVideoMimeType(options.format, wantAudio)
       if (!mimeType) {
         throw new Error(
-          `${options.format.toUpperCase()} recording is not supported in this browser. Try ${options.format === "mp4" ? "WebM" : "Animated WebP"} instead.`
+          wantAudio
+            ? `${options.format.toUpperCase()} recording with audio is not supported in this browser. Try ${options.format === "mp4" ? "WebM" : "turning off audio"} instead.`
+            : `${options.format.toUpperCase()} recording is not supported in this browser. Try ${options.format === "mp4" ? "WebM" : "Animated WebP"} instead.`
+        )
+      }
+
+      if (typeof document !== "undefined" && document.hidden) {
+        throw new Error(
+          "Keep this tab visible while recording video."
         )
       }
 
@@ -334,33 +457,51 @@ export async function exportAnimatedStudioBlob(
       captureStream = outputCanvas.captureStream(fps)
 
       if (videoElement) {
-        await seekVideoTo(videoElement, 0)
+        await seekVideoTo(videoElement, 0, options.signal)
         if (wantAudio) {
           const AudioCtx =
             window.AudioContext ||
             (window as unknown as { webkitAudioContext?: typeof AudioContext })
               .webkitAudioContext
-          if (AudioCtx) {
-            audioCtx = new AudioCtx()
-            if (audioCtx.state === "suspended") {
-              await audioCtx.resume()
-            }
-            const source = audioCtx.createMediaElementSource(videoElement)
-            const dest = audioCtx.createMediaStreamDestination()
-            source.connect(dest)
-            videoElement.muted = false
-            for (const track of dest.stream.getAudioTracks()) {
-              captureStream.addTrack(track)
-            }
+          if (!AudioCtx) {
+            throw new Error(
+              "Audio capture is not supported in this browser. Turn off 'Include Video Audio' to export without sound."
+            )
+          }
+          audioCtx = new AudioCtx()
+          await resumeAudioContextWithTimeout(audioCtx, options.signal, 3_000)
+          const source = audioCtx.createMediaElementSource(videoElement)
+          const dest = audioCtx.createMediaStreamDestination()
+          source.connect(dest)
+          videoElement.muted = false
+          for (const track of dest.stream.getAudioTracks()) {
+            captureStream.addTrack(track)
           }
         } else {
           videoElement.muted = true
         }
+
         try {
-          await videoElement.play()
-        } catch {
-          videoElement.muted = true
-          await videoElement.play().catch(() => {})
+          await playVideoWithTimeout(videoElement, options.signal)
+        } catch (firstPlayErr) {
+          throwIfAborted(options.signal)
+          if (wantAudio) {
+            videoElement.muted = true
+            try {
+              await playVideoWithTimeout(videoElement, options.signal)
+            } catch (secondPlayErr) {
+              throwIfAborted(options.signal)
+              throw secondPlayErr instanceof Error
+                ? secondPlayErr
+                : new Error("Could not start video playback for recording.")
+            }
+            throw new Error(
+              "Browser blocked audible playback during export. Turn off 'Include Video Audio' to export without sound."
+            )
+          }
+          throw firstPlayErr instanceof Error
+            ? firstPlayErr
+            : new Error("Could not start video playback for recording.")
         }
       }
 
@@ -369,6 +510,8 @@ export async function exportAnimatedStudioBlob(
         mimeType,
         videoBitsPerSecond: 6_000_000,
       })
+      let recorderError: Error | null = null
+      let wakeFrameWait: (() => void) | null = null
       recorder.ondataavailable = (e) => {
         if (e.data && e.data.size > 0) {
           chunks.push(e.data)
@@ -377,91 +520,169 @@ export async function exportAnimatedStudioBlob(
 
       const stoppedPromise = new Promise<void>((resolve, reject) => {
         recorder.onstop = () => resolve()
-        recorder.onerror = () =>
-          reject(new Error("Video recording failed in MediaRecorder."))
+        recorder.onerror = () => {
+          recorderError = new Error("Video recording failed in MediaRecorder.")
+          wakeFrameWait?.()
+          reject(recorderError)
+        }
       })
+      // Prevent unhandled rejection if an error occurs before await stoppedPromise
+      stoppedPromise.catch(() => {})
 
-      recorder.start(250)
-
-      const durationMs = effectiveDurationSec * 1000
-      const startTime = performance.now()
-      let aborted = false
-
-      while (true) {
-        if (options.signal?.aborted) {
-          aborted = true
-          break
+      let hiddenError: Error | null = null
+      const onVisibilityChange = () => {
+        if (document.hidden) {
+          hiddenError = new Error(
+            "Recording stopped because the tab became hidden. Keep the tab visible while recording video."
+          )
+          wakeFrameWait?.()
         }
-        const elapsed = performance.now() - startTime
-        const t = Math.min(1, elapsed / durationMs)
+      }
+      const onAbort = () => {
+        wakeFrameWait?.()
+      }
+      if (typeof document !== "undefined") {
+        document.addEventListener("visibilitychange", onVisibilityChange)
+      }
+      options.signal?.addEventListener("abort", onAbort, { once: true })
 
-        const frameContext: StudioFrameContext = {
-          preloaded,
-          scrollProgress:
-            state.mode === "web" && state.webScrollEnabled
-              ? computeScrollProgress(
-                  t,
-                  state.webScrollMode,
-                  state.webScrollEasing,
-                  state.webScrollStartPct,
-                  state.webScrollEndPct
-                )
-              : undefined,
-          videoElement,
-          videoProgress:
-            videoElement && rawVideoDuration > 0
-              ? (videoElement.currentTime % rawVideoDuration) / rawVideoDuration
-              : t,
+      try {
+        throwIfAborted(options.signal)
+        if (typeof document !== "undefined" && document.hidden) {
+          onVisibilityChange()
+        }
+        if (hiddenError) throw hiddenError
+
+        recorder.start(250)
+
+        const durationMs = effectiveDurationSec * 1000
+        const startTime = performance.now()
+        let aborted = false
+
+        while (true) {
+          if (options.signal?.aborted) {
+            aborted = true
+            break
+          }
+          if (recorderError || hiddenError) {
+            break
+          }
+          const elapsed = performance.now() - startTime
+          const t = Math.min(1, elapsed / durationMs)
+
+          const frameContext: StudioFrameContext = {
+            preloaded,
+            scrollProgress:
+              state.mode === "web" && state.webScrollEnabled
+                ? computeScrollProgress(
+                    t,
+                    state.webScrollMode,
+                    state.webScrollEasing,
+                    state.webScrollStartPct,
+                    state.webScrollEndPct
+                  )
+                : undefined,
+            videoElement,
+            videoProgress:
+              videoElement && rawVideoDuration > 0
+                ? (videoElement.currentTime % rawVideoDuration) / rawVideoDuration
+                : t,
+          }
+
+          await renderStudioToCanvas(state, {
+            scale: options.scale,
+            format: "png",
+            frameContext,
+            targetCanvas: renderCanvas,
+          })
+          syncOutputCanvas()
+
+          if (options.signal?.aborted) {
+            aborted = true
+            break
+          }
+          if (recorderError || hiddenError) {
+            break
+          }
+
+          options.onProgress?.({
+            phase: "rendering",
+            progress: 0.1 + t * 0.85,
+            label: `Recording ${Math.min(effectiveDurationSec, elapsed / 1000).toFixed(1)}s / ${effectiveDurationSec.toFixed(1)}s…`,
+          })
+
+          if (elapsed >= durationMs) {
+            break
+          }
+          await new Promise<void>((resolve) => {
+            let settled = false
+            let rafId = 0
+            const finish = () => {
+              if (settled) return
+              settled = true
+              if (rafId) cancelAnimationFrame(rafId)
+              if (wakeFrameWait === finish) wakeFrameWait = null
+              resolve()
+            }
+            wakeFrameWait = finish
+            if (options.signal?.aborted || recorderError || hiddenError) {
+              finish()
+              return
+            }
+            rafId = requestAnimationFrame(finish)
+          })
         }
 
-        await renderStudioToCanvas(state, {
-          scale: options.scale,
-          format: "png",
-          frameContext,
-          targetCanvas: renderCanvas,
-        })
-        syncOutputCanvas()
+        if (recorder.state !== "inactive") {
+          recorder.stop()
+        }
+        await stoppedPromise
+
+        if (recorderError) throw recorderError
+        if (hiddenError) throw hiddenError
+        if (aborted || options.signal?.aborted) {
+          throw new DOMException("Export cancelled", "AbortError")
+        }
 
         options.onProgress?.({
-          phase: "rendering",
-          progress: 0.1 + t * 0.85,
-          label: `Recording ${Math.min(effectiveDurationSec, elapsed / 1000).toFixed(1)}s / ${effectiveDurationSec.toFixed(1)}s…`,
+          phase: "encoding",
+          progress: 0.98,
+          label: `Finalizing ${options.format.toUpperCase()}…`,
         })
 
-        if (elapsed >= durationMs) {
-          break
+        throwIfAborted(options.signal)
+
+        const blob = new Blob(chunks, { type: mimeType })
+        return {
+          blob,
+          ext: getAnimatedExtension(options.format),
+          mimeType,
         }
-        await new Promise((r) => requestAnimationFrame(r))
-      }
-
-      if (recorder.state !== "inactive") {
-        recorder.stop()
-      }
-      await stoppedPromise
-      if (aborted) {
-        throw new DOMException("Export cancelled", "AbortError")
-      }
-
-      options.onProgress?.({
-        phase: "encoding",
-        progress: 0.98,
-        label: `Finalizing ${options.format.toUpperCase()}…`,
-      })
-
-      const blob = new Blob(chunks, { type: mimeType })
-      return {
-        blob,
-        ext: getAnimatedExtension(options.format),
-        mimeType,
+      } finally {
+        wakeFrameWait = null
+        if (typeof document !== "undefined") {
+          document.removeEventListener("visibilitychange", onVisibilityChange)
+        }
+        options.signal?.removeEventListener("abort", onAbort)
       }
     }
 
     // Animated Image Path (Animated WebP, GIF, APNG)
     const totalFrames = Math.max(2, Math.round(effectiveDurationSec * fps))
-    const delayMs = Math.round(1000 / fps)
+    const totalPixels = outW * outH * totalFrames
+    const pixelBudget =
+      options.format === "gif"
+        ? MAX_GIF_TOTAL_PIXELS
+        : MAX_ANIM_IMAGE_TOTAL_PIXELS
+    if (totalPixels > pixelBudget) {
+      throw new Error(
+        `Export size (${outW}×${outH} × ${totalFrames} frames) exceeds the browser memory budget. Lower scale, FPS, or duration and try again.`
+      )
+    }
 
+    const delayMs = Math.round(1000 / fps)
     const webpOrPngFrames: Array<{ blob: Blob; delayMs: number }> = []
-    const gifFrames: Array<{ rgba: Uint8ClampedArray; delayMs: number }> = []
+    const encodedGifFrames: Uint8Array[] = []
 
     for (let i = 0; i < totalFrames; i++) {
       throwIfAborted(options.signal)
@@ -474,7 +695,7 @@ export async function exportAnimatedStudioBlob(
       if (videoElement) {
         const targetTime =
           rawVideoDuration > 0 ? (t * effectiveDurationSec) % rawVideoDuration : 0
-        await seekVideoTo(videoElement, targetTime)
+        await seekVideoTo(videoElement, targetTime, options.signal)
       }
 
       const frameContext: StudioFrameContext = {
@@ -506,26 +727,46 @@ export async function exportAnimatedStudioBlob(
 
       if (options.format === "gif") {
         const imgData = outputCtx.getImageData(0, 0, outW, outH)
-        gifFrames.push({
-          rgba: new Uint8ClampedArray(imgData.data),
-          delayMs,
+        const delayCs = Math.max(
+          2,
+          Math.round(((i + 1) * 100) / fps) - Math.round((i * 100) / fps)
+        )
+        encodedGifFrames.push(
+          encodeGifFrameChunk(imgData.data, outW, outH, delayCs)
+        )
+        options.onProgress?.({
+          phase: "encoding",
+          progress: 0.08 + ((i + 1) / totalFrames) * 0.88,
+          label: `Rendering & encoding GIF frame ${i + 1}/${totalFrames}…`,
         })
+        await new Promise((r) => setTimeout(r, 0))
       } else if (options.format === "webp-anim") {
         const blob = await canvasToBlob(outputCanvas, "image/webp", 0.88)
+        if (i === 0 && blob.type !== "image/webp") {
+          throw new Error(
+            "This browser does not support native WebP frame encoding. Choose GIF, APNG, or WebM instead."
+          )
+        }
         webpOrPngFrames.push({ blob, delayMs })
+        options.onProgress?.({
+          phase: "rendering",
+          progress: 0.08 + ((i + 1) / totalFrames) * 0.68,
+          label: `Rendering frame ${i + 1}/${totalFrames}…`,
+        })
+        if (i % 3 === 2) {
+          await new Promise((r) => setTimeout(r, 0))
+        }
       } else {
         const blob = await canvasToBlob(outputCanvas, "image/png")
         webpOrPngFrames.push({ blob, delayMs })
-      }
-
-      options.onProgress?.({
-        phase: "rendering",
-        progress: 0.08 + ((i + 1) / totalFrames) * 0.62,
-        label: `Rendering frame ${i + 1}/${totalFrames}…`,
-      })
-
-      if (i % 3 === 2) {
-        await new Promise((r) => setTimeout(r, 0))
+        options.onProgress?.({
+          phase: "rendering",
+          progress: 0.08 + ((i + 1) / totalFrames) * 0.68,
+          label: `Rendering frame ${i + 1}/${totalFrames}…`,
+        })
+        if (i % 3 === 2) {
+          await new Promise((r) => setTimeout(r, 0))
+        }
       }
     }
 
@@ -533,33 +774,32 @@ export async function exportAnimatedStudioBlob(
 
     options.onProgress?.({
       phase: "encoding",
-      progress: 0.75,
+      progress: 0.96,
       label:
         options.format === "gif"
-          ? "Quantizing & encoding GIF…"
+          ? "Assembling GIF…"
           : options.format === "webp-anim"
             ? "Muxing Animated WebP…"
             : "Muxing APNG…",
     })
 
+    throwIfAborted(options.signal)
+
     let finalBlob: Blob
     if (options.format === "gif") {
-      finalBlob = await encodeGif(gifFrames, outW, outH, {
-        loop: !isPlayOnce,
-        signal: options.signal,
-        onProgress: (done, total) => {
-          options.onProgress?.({
-            phase: "encoding",
-            progress: 0.72 + (done / total) * 0.26,
-            label: `Encoding GIF frame ${done}/${total}…`,
-          })
-        },
-      })
+      finalBlob = assembleGifStream(encodedGifFrames, outW, outH, !isPlayOnce)
     } else if (options.format === "webp-anim") {
-      finalBlob = await encodeAnimatedWebP(webpOrPngFrames, outW, outH, !isPlayOnce)
+      finalBlob = await encodeAnimatedWebP(
+        webpOrPngFrames,
+        outW,
+        outH,
+        !isPlayOnce
+      )
     } else {
       finalBlob = await encodeApng(webpOrPngFrames, outW, outH, !isPlayOnce)
     }
+
+    throwIfAborted(options.signal)
 
     return {
       blob: finalBlob,
@@ -588,6 +828,7 @@ export async function downloadAnimatedStudio(
   options: AnimatedExportOptions
 ): Promise<{ ext: string; sizeBytes: number }> {
   const { blob, ext } = await exportAnimatedStudioBlob(state, options)
+  throwIfAborted(options.signal)
   const objectUrl = URL.createObjectURL(blob)
   try {
     const cleanHost = formatDisplayUrl(state.url)

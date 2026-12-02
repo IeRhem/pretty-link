@@ -205,6 +205,8 @@ function makePngChunk(type: string, data: Uint8Array): Uint8Array {
 
 function parsePngChunks(bytes: Uint8Array): {
   ihdr: Uint8Array
+  plte: Uint8Array | null
+  trns: Uint8Array | null
   idatData: Uint8Array
 } {
   if (bytes.length < 33) {
@@ -217,6 +219,8 @@ function parsePngChunks(bytes: Uint8Array): {
   }
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   let ihdr: Uint8Array | null = null
+  let plte: Uint8Array | null = null
+  let trns: Uint8Array | null = null
   const idatParts: Uint8Array[] = []
   let offset = 8
 
@@ -229,6 +233,10 @@ function parsePngChunks(bytes: Uint8Array): {
     const payload = bytes.subarray(dataStart, dataEnd)
     if (type === "IHDR" && !ihdr) {
       ihdr = payload.slice()
+    } else if (type === "PLTE" && !plte) {
+      plte = payload.slice()
+    } else if (type === "tRNS" && !trns) {
+      trns = payload.slice()
     } else if (type === "IDAT") {
       idatParts.push(payload.slice())
     } else if (type === "IEND") {
@@ -243,8 +251,19 @@ function parsePngChunks(bytes: Uint8Array): {
 
   return {
     ihdr,
+    plte,
+    trns,
     idatData: concatChunks(idatParts),
   }
+}
+
+function bytesEqual(a: Uint8Array | null, b: Uint8Array | null): boolean {
+  if (a === b) return true
+  if (!a || !b || a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
 }
 
 export function muxApngFrames(
@@ -261,8 +280,30 @@ export function muxApngFrames(
     delayMs: Math.max(10, Math.min(65535, Math.round(f.delayMs))),
   }))
 
+  const baseIhdr = parsed[0]!.ihdr
+  const basePlte = parsed[0]!.plte
+  const baseTrns = parsed[0]!.trns
+  for (let i = 1; i < parsed.length; i++) {
+    const frameIhdr = parsed[i]!.ihdr
+    if (!bytesEqual(baseIhdr, frameIhdr)) {
+      throw new Error(
+        "Incompatible PNG frame header encountered during APNG muxing."
+      )
+    }
+    if (baseIhdr[9] === 3 && !bytesEqual(basePlte, parsed[i]!.plte)) {
+      throw new Error(
+        "Indexed PNG frames with differing palettes cannot be muxed into APNG."
+      )
+    }
+    if (!bytesEqual(baseTrns, parsed[i]!.trns)) {
+      throw new Error(
+        "PNG frames with differing transparency (tRNS) chunks cannot be muxed into APNG."
+      )
+    }
+  }
+
   const parts: Uint8Array[] = [PNG_SIGNATURE]
-  parts.push(makePngChunk("IHDR", parsed[0]!.ihdr))
+  parts.push(makePngChunk("IHDR", baseIhdr))
 
   // acTL chunk
   const actl = new Uint8Array(8)
@@ -270,6 +311,13 @@ export function muxApngFrames(
   actlView.setUint32(0, parsed.length, false)
   actlView.setUint32(4, loop ? 0 : 1, false) // 0 = infinite loop, 1 = play once
   parts.push(makePngChunk("acTL", actl))
+
+  if (basePlte) {
+    parts.push(makePngChunk("PLTE", basePlte))
+  }
+  if (baseTrns) {
+    parts.push(makePngChunk("tRNS", baseTrns))
+  }
 
   let seq = 0
   const buildFcTL = (delayMs: number) => {
@@ -339,7 +387,10 @@ interface ColorBox {
   population: number
 }
 
-function buildMedianCutPalette(rgba: Uint8ClampedArray): Uint8Array {
+function buildMedianCutPalette(rgba: Uint8ClampedArray): {
+  palette: Uint8Array
+  hasTransparency: boolean
+} {
   const counts = new Uint32Array(32768)
   const sumR = new Uint32Array(32768)
   const sumG = new Uint32Array(32768)
@@ -347,9 +398,18 @@ function buildMedianCutPalette(rgba: Uint8ClampedArray): Uint8Array {
 
   const totalPixels = rgba.length >>> 2
   const stride = totalPixels > 320_000 ? 2 : 1
+  let hasTransparency = false
+  let opaqueCount = 0
 
-  for (let p = 0; p < totalPixels; p += stride) {
+  for (let p = 0; p < totalPixels; p++) {
     const idx = p << 2
+    if (rgba[idx + 3]! < 128) {
+      hasTransparency = true
+      continue
+    }
+    const sampleThis = stride === 1 || (opaqueCount & 1) === 0
+    opaqueCount++
+    if (!sampleThis) continue
     const r = rgba[idx]!
     const g = rgba[idx + 1]!
     const b = rgba[idx + 2]!
@@ -360,6 +420,7 @@ function buildMedianCutPalette(rgba: Uint8ClampedArray): Uint8Array {
     sumB[key] = sumB[key]! + b
   }
 
+  const maxColors = hasTransparency ? 255 : 256
   const activeKeys: number[] = []
   for (let k = 0; k < 32768; k++) {
     if (counts[k]! > 0) activeKeys.push(k)
@@ -388,9 +449,9 @@ function buildMedianCutPalette(rgba: Uint8ClampedArray): Uint8Array {
     return { indices, rMin, rMax, gMin, gMax, bMin, bMax, population }
   }
 
-  const boxes: ColorBox[] = [makeBox(activeKeys)]
+  const boxes: ColorBox[] = activeKeys.length > 0 ? [makeBox(activeKeys)] : []
 
-  while (boxes.length < 256) {
+  while (boxes.length > 0 && boxes.length < maxColors) {
     let bestIdx = -1
     let bestScore = -1
     for (let i = 0; i < boxes.length; i++) {
@@ -439,7 +500,7 @@ function buildMedianCutPalette(rgba: Uint8ClampedArray): Uint8Array {
   }
 
   const palette = new Uint8Array(256 * 3)
-  for (let i = 0; i < boxes.length && i < 256; i++) {
+  for (let i = 0; i < boxes.length && i < maxColors; i++) {
     const box = boxes[i]!
     let totalW = 0
     let tr = 0
@@ -457,19 +518,21 @@ function buildMedianCutPalette(rgba: Uint8ClampedArray): Uint8Array {
       palette[i * 3 + 2] = Math.round(tb / totalW)
     }
   }
-  return palette
+  return { palette, hasTransparency }
 }
 
 function quantizeAndDitherFrame(
   rgba: Uint8ClampedArray,
   width: number,
   height: number,
-  palette: Uint8Array
+  palette: Uint8Array,
+  hasTransparency: boolean
 ): Uint8Array {
   const totalPixels = width * height
   const indexed = new Uint8Array(totalPixels)
   const lut = new Int16Array(32768)
   lut.fill(-1)
+  const opaqueLimit = hasTransparency ? 255 : 256
 
   const nearestPaletteIndex = (r5: number, g5: number, b5: number): number => {
     const key = (r5 << 10) | (g5 << 5) | b5
@@ -482,7 +545,7 @@ function quantizeAndDitherFrame(
 
     let bestIdx = 0
     let bestDist = Infinity
-    for (let i = 0; i < 256; i++) {
+    for (let i = 0; i < opaqueLimit; i++) {
       const pi = i * 3
       const dr = r - palette[pi]!
       const dg = g - palette[pi + 1]!
@@ -504,6 +567,10 @@ function quantizeAndDitherFrame(
     for (let x = 0; x < width; x++) {
       const p = rowPixelStart + x
       const idx = p << 2
+      if (hasTransparency && rgba[idx + 3]! < 128) {
+        indexed[p] = 255
+        continue
+      }
       const d = BAYER_4X4[rowOff | (x & 3)]!
       const r = Math.max(0, Math.min(255, rgba[idx]! + d))
       const g = Math.max(0, Math.min(255, rgba[idx + 1]! + d))
@@ -613,17 +680,55 @@ function lzwEncodeGifPixels(indexed: Uint8Array): Uint8Array {
   return new Uint8Array(out)
 }
 
-export async function encodeGif(
-  frames: Array<{ rgba: Uint8ClampedArray; delayMs: number }>,
+export function encodeGifFrameChunk(
+  rgba: Uint8ClampedArray,
   width: number,
   height: number,
-  options?: {
-    loop?: boolean
-    onProgress?: (done: number, total: number) => void
-    signal?: AbortSignal
-  }
-): Promise<Blob> {
-  if (frames.length === 0) {
+  delayCs: number
+): Uint8Array {
+  const { palette, hasTransparency } = buildMedianCutPalette(rgba)
+  const indexed = quantizeAndDitherFrame(
+    rgba,
+    width,
+    height,
+    palette,
+    hasTransparency
+  )
+  const lzw = lzwEncodeGifPixels(indexed)
+
+  // Graphic Control Extension
+  const gce = new Uint8Array(8)
+  const clampedDelayCs = Math.max(2, Math.round(delayCs))
+  gce[0] = 0x21
+  gce[1] = 0xf9
+  gce[2] = 0x04
+  // Store transparency flag (0x01) and default disposal method 1 (0x04);
+  // assembleGifStream updates disposal to method 2 (0x08) whenever the next displayed frame has transparency.
+  gce[3] = hasTransparency ? 0x05 : 0x04
+  new DataView(gce.buffer).setUint16(4, clampedDelayCs, true)
+  gce[6] = hasTransparency ? 255 : 0x00
+  gce[7] = 0x00
+
+  // Image Descriptor (with 256-entry local color table)
+  const imgDesc = new Uint8Array(10)
+  const iv = new DataView(imgDesc.buffer)
+  imgDesc[0] = 0x2c
+  iv.setUint16(1, 0, true)
+  iv.setUint16(3, 0, true)
+  iv.setUint16(5, width, true)
+  iv.setUint16(7, height, true)
+  imgDesc[9] = 0x87 // Local Color Table flag + 256 colors
+
+  return concatChunks([gce, imgDesc, palette, lzw])
+}
+
+export function assembleGifStream(
+  encodedFrames: Uint8Array[],
+  width: number,
+  height: number,
+  loop = true
+): Blob {
+  if (encodedFrames.length === 0) {
     throw new Error("No frames provided for GIF export.")
   }
 
@@ -641,7 +746,7 @@ export async function encodeGif(
   parts.push(header)
 
   // NETSCAPE2.0 loop extension (omit for play-once)
-  if (options?.loop !== false) {
+  if (loop) {
     parts.push(
       new Uint8Array([
         0x21, 0xff, 0x0b,
@@ -651,48 +756,76 @@ export async function encodeGif(
     )
   }
 
+  for (let i = 0; i < encodedFrames.length; i++) {
+    const frameChunk = encodedFrames[i]!
+    const nextIdx =
+      i + 1 < encodedFrames.length ? i + 1 : loop ? 0 : -1
+    const nextHasTransparency =
+      nextIdx >= 0 &&
+      encodedFrames[nextIdx]!.length >= 8 &&
+      encodedFrames[nextIdx]![0] === 0x21 &&
+      encodedFrames[nextIdx]![1] === 0xf9 &&
+      (encodedFrames[nextIdx]![3]! & 0x01) !== 0
+
+    if (
+      frameChunk.length >= 8 &&
+      frameChunk[0] === 0x21 &&
+      frameChunk[1] === 0xf9
+    ) {
+      const updatedFlags =
+        (frameChunk[3]! & ~0x1c) | (nextHasTransparency ? 0x08 : 0x04)
+      if (updatedFlags !== frameChunk[3]) {
+        const patchedGce = frameChunk.slice(0, 8)
+        patchedGce[3] = updatedFlags
+        parts.push(patchedGce, frameChunk.subarray(8))
+        continue
+      }
+    }
+    parts.push(frameChunk)
+  }
+
+  parts.push(new Uint8Array([0x3b])) // Trailer
+  const gifBytes = concatChunks(parts)
+  return new Blob([gifBytes.buffer as ArrayBuffer], { type: "image/gif" })
+}
+
+export async function encodeGif(
+  frames: Array<{ rgba: Uint8ClampedArray; delayMs: number }>,
+  width: number,
+  height: number,
+  options?: {
+    loop?: boolean
+    onProgress?: (done: number, total: number) => void
+    signal?: AbortSignal
+  }
+): Promise<Blob> {
+  if (frames.length === 0) {
+    throw new Error("No frames provided for GIF export.")
+  }
+
+  const encodedFrames: Uint8Array[] = []
   for (let i = 0; i < frames.length; i++) {
     if (options?.signal?.aborted) {
       throw new DOMException("Export cancelled", "AbortError")
     }
     const frame = frames[i]!
-    const palette = buildMedianCutPalette(frame.rgba)
-    const indexed = quantizeAndDitherFrame(frame.rgba, width, height, palette)
-    const lzw = lzwEncodeGifPixels(indexed)
-
-    // Graphic Control Extension
-    const gce = new Uint8Array(8)
-    const delayCs = Math.max(2, Math.round(frame.delayMs / 10))
-    gce[0] = 0x21
-    gce[1] = 0xf9
-    gce[2] = 0x04
-    gce[3] = 0x04 // Disposal method 1 (do not dispose)
-    new DataView(gce.buffer).setUint16(4, delayCs, true)
-    gce[6] = 0x00
-    gce[7] = 0x00
-    parts.push(gce)
-
-    // Image Descriptor (with 256-entry local color table)
-    const imgDesc = new Uint8Array(10)
-    const iv = new DataView(imgDesc.buffer)
-    imgDesc[0] = 0x2c
-    iv.setUint16(1, 0, true)
-    iv.setUint16(3, 0, true)
-    iv.setUint16(5, width, true)
-    iv.setUint16(7, height, true)
-    imgDesc[9] = 0x87 // Local Color Table flag + 256 colors
-    parts.push(imgDesc)
-
-    parts.push(palette)
-    parts.push(lzw)
-
+    encodedFrames.push(
+      encodeGifFrameChunk(
+        frame.rgba,
+        width,
+        height,
+        Math.max(2, Math.round(frame.delayMs / 10))
+      )
+    )
     options?.onProgress?.(i + 1, frames.length)
     if (i % 2 === 1) {
       await new Promise((r) => setTimeout(r, 0))
     }
   }
 
-  parts.push(new Uint8Array([0x3b])) // Trailer
-  const gifBytes = concatChunks(parts)
-  return new Blob([gifBytes.buffer as ArrayBuffer], { type: "image/gif" })
+  if (options?.signal?.aborted) {
+    throw new DOMException("Export cancelled", "AbortError")
+  }
+
+  return assembleGifStream(encodedFrames, width, height, options?.loop !== false)
 }

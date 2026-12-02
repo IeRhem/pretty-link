@@ -24,6 +24,7 @@ export async function GET(request: NextRequest) {
       maxBytes: MAX_VIDEO_BYTES,
       stream: true,
       preserveContentLength: true,
+      abortOnMaxBytes: true,
       headers: {
         "User-Agent": DEFAULT_BROWSER_UA,
         Accept: "video/mp4,video/webm,video/*;q=0.9,*/*;q=0.5",

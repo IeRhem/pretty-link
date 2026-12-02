@@ -115,6 +115,7 @@ export function ControlSidebar({
   autoScrollDurationSec = null,
   scrollReachedEnd = false,
   scrollScrubPct = null,
+  hasCustomSocialVideo = false,
   onScrollScrubChange,
   onReplayMotion,
   onToggleMotionPlaying,
@@ -138,6 +139,7 @@ export function ControlSidebar({
   autoScrollDurationSec?: number | null
   scrollReachedEnd?: boolean
   scrollScrubPct?: number | null
+  hasCustomSocialVideo?: boolean
   onScrollScrubChange?: (pct: number | null) => void
   onReplayMotion?: () => void
   onToggleMotionPlaying?: () => void
@@ -950,6 +952,7 @@ export function ControlSidebar({
                                       </span>
                                     </div>
                                     <Slider
+                                      aria-label="Custom scroll duration"
                                       min={2}
                                       max={20}
                                       step={0.5}
@@ -983,6 +986,7 @@ export function ControlSidebar({
                                       </span>
                                     </div>
                                     <Slider
+                                      aria-label="Scroll start position"
                                       min={0}
                                       max={90}
                                       step={5}
@@ -1006,6 +1010,7 @@ export function ControlSidebar({
                                       </span>
                                     </div>
                                     <Slider
+                                      aria-label="Scroll end position"
                                       min={10}
                                       max={100}
                                       step={5}
@@ -1033,7 +1038,9 @@ export function ControlSidebar({
                                         <span className="font-mono tabular-nums">
                                           {scrollScrubPct !== null
                                             ? `${scrollScrubPct}%`
-                                            : "Playing"}
+                                            : motionPlaying
+                                              ? "Playing"
+                                              : "Paused"}
                                         </span>
                                         {scrollScrubPct !== null && (
                                           <button
@@ -1050,6 +1057,7 @@ export function ControlSidebar({
                                       </div>
                                     </div>
                                     <Slider
+                                      aria-label="Scrub scroll preview"
                                       min={state.webScrollStartPct}
                                       max={state.webScrollEndPct}
                                       step={1}
@@ -1390,57 +1398,63 @@ export function ControlSidebar({
                           Post Video
                         </Label>
                       </div>
-                      {state.metadata?.videoUrl && !state.socialVideoUrl && (
+                      {state.metadata?.videoUrl && !hasCustomSocialVideo && (
                         <span className="rounded-md bg-primary/15 px-1.5 py-0.5 text-[10px] font-semibold text-primary">
                           Auto-detected
                         </span>
                       )}
                     </div>
 
-                    <input
-                      ref={socialVideoInputRef}
-                      type="file"
-                      accept="video/mp4,video/webm,video/quicktime"
-                      className="hidden"
-                      onChange={(e) => {
-                        const file = e.target.files?.[0]
-                        e.target.value = ""
-                        if (file) {
-                          onUploadSocialVideo?.(file)
-                        }
-                      }}
-                    />
+                    {onUploadSocialVideo && (
+                      <input
+                        ref={socialVideoInputRef}
+                        type="file"
+                        accept="video/mp4,video/webm,video/quicktime"
+                        className="hidden"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0]
+                          e.target.value = ""
+                          if (file) {
+                            onUploadSocialVideo(file)
+                          }
+                        }}
+                      />
+                    )}
 
-                    <div className="flex gap-1.5">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className="flex-1 text-xs"
-                        onClick={() => socialVideoInputRef.current?.click()}
-                      >
-                        <IconVideo />
-                        {state.socialVideoUrl ? "Replace Video" : "Upload Video"}
-                      </Button>
-                      {(state.socialVideoUrl || state.metadata?.videoUrl) && (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon-sm"
-                          onClick={() => onChange({ socialVideoUrl: "" })}
-                          aria-label="Clear custom video"
-                          disabled={!state.socialVideoUrl}
-                        >
-                          <IconTrash />
-                        </Button>
-                      )}
-                    </div>
+                    {(onUploadSocialVideo || hasCustomSocialVideo) && (
+                      <div className="flex gap-1.5">
+                        {onUploadSocialVideo && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="flex-1 text-xs"
+                            onClick={() => socialVideoInputRef.current?.click()}
+                          >
+                            <IconVideo />
+                            {hasCustomSocialVideo ? "Replace Video" : "Upload Video"}
+                          </Button>
+                        )}
+                        {hasCustomSocialVideo && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-sm"
+                            onClick={() => onChange({ socialVideoUrl: "" })}
+                            aria-label="Clear custom video"
+                          >
+                            <IconTrash />
+                          </Button>
+                        )}
+                      </div>
+                    )}
 
                     <Input
                       value={
-                        state.socialVideoUrl.startsWith("blob:")
-                          ? ""
-                          : state.socialVideoUrl
+                        hasCustomSocialVideo &&
+                        !state.socialVideoUrl.startsWith("blob:")
+                          ? state.socialVideoUrl
+                          : ""
                       }
                       onChange={(e) =>
                         onChange({ socialVideoUrl: e.target.value })
@@ -1460,6 +1474,7 @@ export function ControlSidebar({
                             </span>
                           </div>
                           <Slider
+                            aria-label="Export clip length"
                             min={2}
                             max={15}
                             step={1}

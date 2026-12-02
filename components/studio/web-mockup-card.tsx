@@ -17,6 +17,7 @@ import { QrCodeSvg } from "@/components/studio/qr-code-svg"
 import {
   computeAutoScrollDurationSec,
   computeScrollProgress,
+  mapScrollRange,
 } from "@/lib/motion-utils"
 import { getFontStyleCssFamily } from "@/lib/presets"
 import type { StudioState } from "@/lib/studio-types"
@@ -783,6 +784,25 @@ export function WebMockupCard({
     ? autoDurationSec
     : state.webScrollDuration
 
+  const imageReady = Boolean(activeImage) && loadedSrc === activeImage
+  const scrollSessionKey = [
+    state.url,
+    scrollActive ? "1" : "0",
+    scrollPlaybackNonce,
+    state.webScrollMode,
+    state.webScrollEasing,
+    state.webScrollAutoDuration ? "1" : "0",
+    state.webScrollSpeed,
+    state.webScrollDuration,
+    state.webScrollStartPct,
+    state.webScrollEndPct,
+  ].join("|")
+
+  const scrollScrubPctRef = React.useRef(scrollScrubPct)
+  React.useEffect(() => {
+    scrollScrubPctRef.current = scrollScrubPct
+  }, [scrollScrubPct])
+
   React.useEffect(() => {
     onAutoDurationChange?.(scrollActive ? autoDurationSec : null)
   }, [scrollActive, autoDurationSec, onAutoDurationChange])
@@ -790,24 +810,30 @@ export function WebMockupCard({
   React.useEffect(() => {
     scrollElapsedRef.current = 0
     onScrollEnded?.(false)
+    if (
+      scrollScrubPctRef.current !== null &&
+      scrollScrubPctRef.current !== undefined
+    ) {
+      return
+    }
+    const resetProgress = scrollActive
+      ? mapScrollRange(0, state.webScrollStartPct, state.webScrollEndPct)
+      : 0
+    const rafReset = requestAnimationFrame(() =>
+      setScrollProgress(resetProgress)
+    )
+    return () => cancelAnimationFrame(rafReset)
   }, [
+    scrollSessionKey,
     scrollActive,
-    scrollPlaybackNonce,
-    state.webScrollMode,
-    state.webScrollEasing,
-    state.webScrollAutoDuration,
-    state.webScrollSpeed,
-    state.webScrollDuration,
     state.webScrollStartPct,
     state.webScrollEndPct,
-    state.url,
     onScrollEnded,
   ])
 
   React.useEffect(() => {
-    if (!scrollActive) {
-      const rafReset = requestAnimationFrame(() => setScrollProgress(0))
-      return () => cancelAnimationFrame(rafReset)
+    if (!scrollActive || !imageReady) {
+      return
     }
     if (scrollScrubPct !== null && scrollScrubPct !== undefined) {
       return
@@ -848,9 +874,10 @@ export function WebMockupCard({
     rafId = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(rafId)
   }, [
+    scrollSessionKey,
     scrollActive,
+    imageReady,
     scrollScrubPct,
-    scrollPlaybackNonce,
     motionPlaying,
     effectiveDurationSec,
     state.webScrollMode,
@@ -865,12 +892,11 @@ export function WebMockupCard({
     : scrollScrubPct !== null && scrollScrubPct !== undefined
       ? Math.max(0, Math.min(1, scrollScrubPct / 100))
       : scrollProgress
-  const imageReady = Boolean(activeImage) && loadedSrc === activeImage
   const isIframeMounted = Boolean(
     liveIframeUrl &&
       !state.customScreenshotUrl &&
       state.webLayout !== "tab" &&
-      !scrollActive
+      !(scrollActive && imageReady)
   )
   const currentIframeKey =
     isIframeMounted && liveIframeUrl
@@ -1777,6 +1803,11 @@ export function WebMockupCard({
               Loading preview…
             </div>
           </>
+        )}
+        {scrollActive && !activeImage && !showLoadingHint && (
+          <div className="pointer-events-none absolute right-2.5 bottom-2.5 z-20 rounded-full bg-zinc-950/75 px-2.5 py-1 text-[10px] font-medium text-zinc-100 shadow-sm backdrop-blur-md">
+            Site scrolling unavailable
+          </div>
         )}
       </div>
     </div>

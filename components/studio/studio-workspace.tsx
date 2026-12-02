@@ -165,6 +165,8 @@ export function StudioWorkspace() {
     past: StudioState[]
     future: StudioState[]
   }>({ past: [], future: [] })
+  const [hasCustomSocialVideo, setHasCustomSocialVideo] = React.useState(false)
+  const [exportActive, setExportActive] = React.useState(false)
 
   const drawerId = React.useId()
   const toastTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -188,6 +190,7 @@ export function StudioWorkspace() {
     avatar: 0,
     cover: 0,
     video: 0,
+    videoDuration: 0,
   })
   const userOverrodeSocialAssetsRef = React.useRef({
     avatar: false,
@@ -197,7 +200,7 @@ export function StudioWorkspace() {
   const snapshotSocialOverridesRef = React.useRef(
     new WeakMap<
       StudioState,
-      { avatar: boolean; cover: boolean; video?: boolean }
+      { avatar: boolean; cover: boolean; video: boolean }
     >()
   )
   const blobUrlsRef = React.useRef<Set<string>>(new Set())
@@ -225,6 +228,24 @@ export function StudioWorkspace() {
       blobUrls.clear()
     }
   }, [])
+
+  React.useEffect(() => {
+    if (exportActive || blobUrlsRef.current.size === 0) return
+    const referenced = new Set<string>()
+    if (state.socialVideoUrl) referenced.add(state.socialVideoUrl)
+    for (const entry of history.past) {
+      if (entry.socialVideoUrl) referenced.add(entry.socialVideoUrl)
+    }
+    for (const entry of history.future) {
+      if (entry.socialVideoUrl) referenced.add(entry.socialVideoUrl)
+    }
+    for (const url of Array.from(blobUrlsRef.current)) {
+      if (!referenced.has(url)) {
+        URL.revokeObjectURL(url)
+        blobUrlsRef.current.delete(url)
+      }
+    }
+  }, [state.socialVideoUrl, history.past, history.future, exportActive])
 
   React.useEffect(() => {
     currentUrlRef.current = state.url
@@ -408,7 +429,12 @@ export function StudioWorkspace() {
       }
       if (patch.socialVideoUrl !== undefined) {
         assetMutationTokenRef.current.video += 1
-        userOverrodeSocialAssetsRef.current.video = Boolean(patch.socialVideoUrl)
+        const isCustom = Boolean(patch.socialVideoUrl)
+        userOverrodeSocialAssetsRef.current.video = isCustom
+        setHasCustomSocialVideo(isCustom)
+      }
+      if (patch.socialVideoDuration !== undefined) {
+        assetMutationTokenRef.current.videoDuration += 1
       }
       if (
         patch.backgroundType !== undefined ||
@@ -478,6 +504,7 @@ export function StudioWorkspace() {
           }
           if (patch.socialVideoUrl === undefined) {
             userOverrodeSocialAssetsRef.current.video = false
+            setHasCustomSocialVideo(false)
             assetMutationTokenRef.current.video += 1
           }
           fetchAbortRef.current?.abort()
@@ -572,6 +599,9 @@ export function StudioWorkspace() {
       if (targetSnapshot.socialVideoUrl !== current.socialVideoUrl) {
         assetMutationTokenRef.current.video += 1
       }
+      if (targetSnapshot.socialVideoDuration !== current.socialVideoDuration) {
+        assetMutationTokenRef.current.videoDuration += 1
+      }
 
       const targetTrimmed = targetSnapshot.url.trim()
       const currentTrimmed = current.url.trim()
@@ -603,11 +633,13 @@ export function StudioWorkspace() {
         targetSnapshot.socialHandle === detectedForUrl.handle ||
         (Boolean(oldMeta?.handle) &&
           targetSnapshot.socialHandle === oldMeta?.handle)
+      const oldFetchedBio = oldMeta
+        ? (oldMeta.postText ?? oldMeta.description ?? "")
+        : ""
       const isFetchedOrDefaultBio =
         !targetSnapshot.socialBio ||
         targetSnapshot.socialBio === DEFAULT_STUDIO_STATE.socialBio ||
-        (oldMeta !== null &&
-          targetSnapshot.socialBio === (oldMeta.description ?? ""))
+        (oldMeta !== null && targetSnapshot.socialBio === oldFetchedBio)
       const isFetchedOrDefaultMetrics =
         !targetSnapshot.socialMetrics ||
         targetSnapshot.socialMetrics === DEFAULT_STUDIO_STATE.socialMetrics ||
@@ -615,6 +647,12 @@ export function StudioWorkspace() {
           targetSnapshot.socialMetrics === (oldMeta.metrics ?? ""))
       const snapshotOverrides =
         snapshotSocialOverridesRef.current.get(targetSnapshot)
+      const oldFetchedCover = oldMeta
+        ? (oldMeta.videoPosterUrl ||
+            oldMeta.postMediaImageUrl ||
+            oldMeta.coverUrl ||
+            "")
+        : ""
       const avatarWasOverridden =
         snapshotOverrides?.avatar ??
         (oldMeta !== null
@@ -623,8 +661,13 @@ export function StudioWorkspace() {
       const coverWasOverridden =
         snapshotOverrides?.cover ??
         (oldMeta !== null
-          ? targetSnapshot.socialCoverUrl !== (oldMeta.coverUrl ?? "")
+          ? targetSnapshot.socialCoverUrl !== oldFetchedCover
           : Boolean(targetSnapshot.socialCoverUrl))
+      const videoWasOverridden =
+        snapshotOverrides?.video ??
+        (oldMeta !== null
+          ? targetSnapshot.socialVideoUrl !== (oldMeta.videoUrl ?? "")
+          : Boolean(targetSnapshot.socialVideoUrl))
 
       const isFetchedOrEmptyAvatar =
         !avatarWasOverridden &&
@@ -635,7 +678,18 @@ export function StudioWorkspace() {
         !coverWasOverridden &&
         (oldMeta === null
           ? !targetSnapshot.socialCoverUrl
-          : targetSnapshot.socialCoverUrl === (oldMeta.coverUrl ?? ""))
+          : targetSnapshot.socialCoverUrl === oldFetchedCover)
+      const isFetchedOrEmptyVideo =
+        !videoWasOverridden &&
+        (oldMeta === null
+          ? !targetSnapshot.socialVideoUrl
+          : targetSnapshot.socialVideoUrl === (oldMeta.videoUrl ?? ""))
+
+      const currentFetchedCover =
+        current.metadata?.videoPosterUrl ||
+        current.metadata?.postMediaImageUrl ||
+        current.metadata?.coverUrl ||
+        ""
 
       const restoredState: StudioState = backfillFromCurrentFetch
         ? {
@@ -651,8 +705,11 @@ export function StudioWorkspace() {
                 : targetSnapshot.socialHandle,
             socialBio:
               isFetchedOrDefaultBio &&
-              current.metadata?.description !== undefined
-                ? (current.metadata.description ?? "")
+              (current.metadata?.postText !== undefined ||
+                current.metadata?.description !== undefined)
+                ? (current.metadata.postText ??
+                  current.metadata.description ??
+                  "")
                 : targetSnapshot.socialBio,
             socialMetrics:
               isFetchedOrDefaultMetrics &&
@@ -663,8 +720,11 @@ export function StudioWorkspace() {
               ? (current.metadata?.avatarUrl ?? "")
               : targetSnapshot.socialAvatarUrl,
             socialCoverUrl: isFetchedOrEmptyCover
-              ? (current.metadata?.coverUrl ?? "")
+              ? currentFetchedCover
               : targetSnapshot.socialCoverUrl,
+            socialVideoUrl: isFetchedOrEmptyVideo
+              ? (current.metadata?.videoUrl ?? "")
+              : targetSnapshot.socialVideoUrl,
           }
         : effectiveMetadata !== targetSnapshot.metadata
           ? { ...targetSnapshot, metadata: effectiveMetadata }
@@ -675,14 +735,12 @@ export function StudioWorkspace() {
       })
       userOverrodeSocialAssetsRef.current.avatar = avatarWasOverridden
       userOverrodeSocialAssetsRef.current.cover = coverWasOverridden
-      userOverrodeSocialAssetsRef.current.video = Boolean(
-        restoredState.socialVideoUrl &&
-          restoredState.socialVideoUrl !== (effectiveMetadata?.videoUrl ?? "")
-      )
+      userOverrodeSocialAssetsRef.current.video = videoWasOverridden
+      setHasCustomSocialVideo(videoWasOverridden)
       snapshotSocialOverridesRef.current.set(restoredState, {
         avatar: avatarWasOverridden,
         cover: coverWasOverridden,
-        video: userOverrodeSocialAssetsRef.current.video,
+        video: videoWasOverridden,
       })
 
       currentUrlRef.current = restoredState.url
@@ -786,6 +844,10 @@ export function StudioWorkspace() {
           const preserveVideo =
             assetMutationTokenRef.current.video !== startAssetTokens.video ||
             userOverrodeSocialAssetsRef.current.video
+          const preserveVideoDuration =
+            preserveVideo ||
+            assetMutationTokenRef.current.videoDuration !==
+              startAssetTokens.videoDuration
           const hasPostVideo = Boolean(data.videoUrl)
           const hasPostImage = Boolean(data.postMediaImageUrl)
           const shouldSwitchToPost =
@@ -820,7 +882,8 @@ export function StudioWorkspace() {
             socialVideoUrl: preserveVideo
               ? prev.socialVideoUrl
               : (data.videoUrl ?? ""),
-            ...(typeof data.videoDuration === "number" &&
+            ...(!preserveVideoDuration &&
+            typeof data.videoDuration === "number" &&
             data.videoDuration > 0
               ? {
                   socialVideoDuration: Math.max(
@@ -1012,6 +1075,7 @@ export function StudioWorkspace() {
     uploadResetTokenRef.current += 1
     brandPaletteSessionRef.current += 1
     userOverrodeSocialAssetsRef.current = { avatar: false, cover: false, video: false }
+    setHasCustomSocialVideo(false)
     currentUrlRef.current = preservedUrl
     setPreviewGeneration((g) => g + 1)
     setState({
@@ -1036,7 +1100,7 @@ export function StudioWorkspace() {
           ? detected.handle
           : DEFAULT_STUDIO_STATE.socialHandle,
       socialBio: preservedMetadata
-        ? (preservedMetadata.description ?? "")
+        ? (preservedMetadata.postText ?? preservedMetadata.description ?? "")
         : isDefaultDemoUrl
           ? DEFAULT_STUDIO_STATE.socialBio
           : "",
@@ -1047,7 +1111,12 @@ export function StudioWorkspace() {
           : "",
       socialCtaLabel: platformConfig.defaultCta,
       socialAvatarUrl: preservedMetadata?.avatarUrl ?? "",
-      socialCoverUrl: preservedMetadata?.coverUrl ?? "",
+      socialCoverUrl:
+        preservedMetadata?.videoPosterUrl ||
+        preservedMetadata?.postMediaImageUrl ||
+        preservedMetadata?.coverUrl ||
+        "",
+      socialVideoUrl: preservedMetadata?.videoUrl ?? "",
     })
     if (!preservedMetadata) {
       lastFetchedUrlRef.current = ""
@@ -1128,7 +1197,10 @@ export function StudioWorkspace() {
                   preservedMetadata.handle ||
                   patch.socialHandle ||
                   prev.socialHandle,
-                socialBio: preservedMetadata.description ?? "",
+                socialBio:
+                  preservedMetadata.postText ??
+                  preservedMetadata.description ??
+                  "",
                 socialMetrics: preservedMetadata.metrics ?? "",
                 socialAvatarUrl: preservedMetadata.avatarUrl ?? "",
                 socialCoverUrl:
@@ -1524,13 +1596,23 @@ export function StudioWorkspace() {
   }, [])
 
   const handleToggleMotionPlaying = React.useCallback(() => {
-    if (scrollReachedEnd) {
+    if (scrollScrubPct !== null) {
+      setScrollScrubPct(null)
+      setMotionPlaying(true)
+      return
+    }
+    const cur = stateRef.current
+    const isWebScrollOnce =
+      cur.mode === "web" &&
+      cur.webScrollEnabled &&
+      cur.webLayout !== "tab" &&
+      cur.webScrollMode === "down-once"
+    if (isWebScrollOnce && scrollReachedEnd) {
       handleReplayMotion()
       return
     }
-    setScrollScrubPct(null)
     setMotionPlaying((p) => !p)
-  }, [scrollReachedEnd, handleReplayMotion])
+  }, [scrollScrubPct, scrollReachedEnd, handleReplayMotion])
 
   const openExportDialog = React.useCallback((tab: "static" | "animated" = "static") => {
     setExportInitialTab(tab)
@@ -1594,6 +1676,7 @@ export function StudioWorkspace() {
               openExportDialog("animated")
             }}
             onUploadSocialVideo={handleUploadSocialVideo}
+            hasCustomSocialVideo={hasCustomSocialVideo}
             onChange={updateState}
             onFetchUrl={fetchPreview}
             onOpenExport={() => {
@@ -1667,6 +1750,8 @@ export function StudioWorkspace() {
         initialTab={exportInitialTab}
         state={state}
         autoScrollDurationSec={autoScrollDurationSec}
+        hasCustomSocialVideo={hasCustomSocialVideo}
+        onExportActiveChange={setExportActive}
         onChangeState={updateState}
         onEnableScroll={() =>
           updateState({ webScrollEnabled: true }, { forceHistoryStep: true })

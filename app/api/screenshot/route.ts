@@ -243,15 +243,18 @@ export async function GET(request: NextRequest) {
   const fallbackCapture = microlinkCapture
     ? null
     : fullPage
-      ? ((await tryThumIo(targetUrl, viewport, true)) ??
-        (await tryWordPressMshots(targetUrl, viewport)))
+      ? await tryThumIo(targetUrl, viewport, true)
       : ((await tryWordPressMshots(targetUrl, viewport)) ??
         (await tryThumIo(targetUrl, viewport, false)))
   const captured = microlinkCapture ?? fallbackCapture
 
   if (!captured) {
     return Response.json(
-      { error: "Could not capture website screenshot." },
+      {
+        error: fullPage
+          ? "Could not capture full-page website screenshot."
+          : "Could not capture website screenshot.",
+      },
       { status: 502 }
     )
   }

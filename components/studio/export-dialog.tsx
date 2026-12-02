@@ -27,7 +27,7 @@ import { Label } from "@/components/ui/label"
 import { Slider } from "@/components/ui/slider"
 import { Spinner } from "@/components/ui/spinner"
 import { Switch } from "@/components/ui/switch"
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import {
   downloadAnimatedStudio,
   getSupportedVideoMimeType,
@@ -84,8 +84,10 @@ export function ExportDialog({
   initialTab = "static",
   state,
   autoScrollDurationSec = null,
+  hasCustomSocialVideo = false,
   onChangeState,
   onEnableScroll,
+  onExportActiveChange,
   onNotify,
 }: {
   open: boolean
@@ -93,8 +95,10 @@ export function ExportDialog({
   initialTab?: "static" | "animated"
   state: StudioState
   autoScrollDurationSec?: number | null
+  hasCustomSocialVideo?: boolean
   onChangeState?: (patch: Partial<StudioState>) => void
   onEnableScroll?: () => void
+  onExportActiveChange?: (active: boolean) => void
   onNotify: (msg: string) => void
 }) {
   const [activeTab, setActiveTab] = React.useState<"static" | "animated">(
@@ -302,18 +306,30 @@ export function ExportDialog({
     const controller = new AbortController()
     animAbortRef.current = controller
     setBusy("animated")
+    onExportActiveChange?.(true)
     setAnimProgress({
       phase: "preparing",
       progress: 0.02,
       label: "Preparing recording…",
     })
 
+    const effectiveSocialMax =
+      hasSocialVideo &&
+      !hasCustomSocialVideo &&
+      typeof state.metadata?.videoDuration === "number" &&
+      state.metadata.videoDuration > 0
+        ? Math.max(1, Math.min(15, state.metadata.videoDuration))
+        : 15
+    const resolvedDurationSec = hasSocialVideo
+      ? Math.max(1, Math.min(animDuration, effectiveSocialMax))
+      : animDuration
+
     try {
       const { ext, sizeBytes } = await downloadAnimatedStudio(state, {
         format: animFormat,
         scale: animScale,
         fps: animFps,
-        durationSec: animDuration,
+        durationSec: resolvedDurationSec,
         useAutoDuration: isScrollActive && animUseAutoDuration,
         includeAudio: hasSocialVideo && includeAudio,
         filename: filename.trim() || suggestedName,
@@ -338,6 +354,7 @@ export function ExportDialog({
       }
     } finally {
       animAbortRef.current = null
+      onExportActiveChange?.(false)
       setBusy(null)
       setAnimProgress(null)
     }
@@ -381,10 +398,8 @@ export function ExportDialog({
               Animated / Record
             </TabsTrigger>
           </TabsList>
-        </Tabs>
 
-        {activeTab === "static" ? (
-          <>
+          <TabsContent value="static" className="space-y-4">
             <div className="space-y-4 py-1">
               <div className="space-y-1.5">
                 <Label className="text-xs text-muted-foreground">File Format</Label>
@@ -615,9 +630,9 @@ export function ExportDialog({
                 </Button>
               </div>
             </DialogFooter>
-          </>
-        ) : (
-          <>
+          </TabsContent>
+
+          <TabsContent value="animated" className="space-y-4">
             <div className="space-y-4 py-1">
               {state.mode === "web" &&
                 state.webLayout !== "tab" &&
@@ -764,73 +779,99 @@ export function ExportDialog({
                 </div>
               )}
 
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-xs text-muted-foreground">
-                  <span>Duration</span>
-                  <span className="font-mono tabular-nums">
-                    {isScrollActive && animUseAutoDuration
-                      ? `Auto (~${autoScrollDurationSec ?? animDuration}s to end)`
-                      : `${animDuration}s`}
-                  </span>
-                </div>
+              {(() => {
+                const knownSocialSourceDur =
+                  hasSocialVideo &&
+                  !hasCustomSocialVideo &&
+                  typeof state.metadata?.videoDuration === "number" &&
+                  state.metadata.videoDuration > 0
+                    ? Math.max(2, Math.min(15, Math.floor(state.metadata.videoDuration)))
+                    : null
+                const durationMax = hasSocialVideo
+                  ? (knownSocialSourceDur ?? 15)
+                  : 20
+                const durationStep = hasSocialVideo ? 1 : 0.5
+                const clampedDuration = Math.max(
+                  2,
+                  Math.min(durationMax, animDuration)
+                )
 
-                {isScrollActive && (
-                  <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-muted/30 p-1 ring-1 ring-border/70">
-                    <button
-                      type="button"
-                      disabled={busy !== null}
-                      onClick={() => {
-                        setAnimUseAutoDuration(true)
-                        onChangeState?.({ webScrollAutoDuration: true })
-                      }}
-                      className={cn(
-                        "rounded-lg py-1.5 text-[11px] font-medium transition-colors",
-                        animUseAutoDuration
-                          ? "bg-card text-foreground shadow-2xs ring-1 ring-border"
-                          : "text-muted-foreground hover:text-foreground"
-                      )}
-                    >
-                      Auto (End of Page)
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy !== null}
-                      onClick={() => {
-                        setAnimUseAutoDuration(false)
-                        onChangeState?.({ webScrollAutoDuration: false })
-                      }}
-                      className={cn(
-                        "rounded-lg py-1.5 text-[11px] font-medium transition-colors",
-                        !animUseAutoDuration
-                          ? "bg-card text-foreground shadow-2xs ring-1 ring-border"
-                          : "text-muted-foreground hover:text-foreground"
-                      )}
-                    >
-                      Custom
-                    </button>
+                return (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs text-muted-foreground">
+                      <span>Duration</span>
+                      <span className="font-mono tabular-nums">
+                        {isScrollActive && animUseAutoDuration
+                          ? `Auto (~${autoScrollDurationSec ?? clampedDuration}s to end)`
+                          : hasSocialVideo && knownSocialSourceDur === null
+                            ? `Up to ${clampedDuration}s`
+                            : `${clampedDuration}s`}
+                      </span>
+                    </div>
+
+                    {isScrollActive && (
+                      <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-muted/30 p-1 ring-1 ring-border/70">
+                        <button
+                          type="button"
+                          disabled={busy !== null}
+                          onClick={() => {
+                            setAnimUseAutoDuration(true)
+                            onChangeState?.({ webScrollAutoDuration: true })
+                          }}
+                          className={cn(
+                            "rounded-lg py-1.5 text-[11px] font-medium transition-colors",
+                            animUseAutoDuration
+                              ? "bg-card text-foreground shadow-2xs ring-1 ring-border"
+                              : "text-muted-foreground hover:text-foreground"
+                          )}
+                        >
+                          Auto (End of Page)
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy !== null}
+                          onClick={() => {
+                            setAnimUseAutoDuration(false)
+                            onChangeState?.({ webScrollAutoDuration: false })
+                          }}
+                          className={cn(
+                            "rounded-lg py-1.5 text-[11px] font-medium transition-colors",
+                            !animUseAutoDuration
+                              ? "bg-card text-foreground shadow-2xs ring-1 ring-border"
+                              : "text-muted-foreground hover:text-foreground"
+                          )}
+                        >
+                          Custom
+                        </button>
+                      </div>
+                    )}
+
+                    {(!isScrollActive || !animUseAutoDuration) && (
+                      <Slider
+                        aria-label="Export duration"
+                        min={2}
+                        max={durationMax}
+                        step={durationStep}
+                        disabled={busy !== null}
+                        value={[clampedDuration]}
+                        onValueChange={(v) => {
+                          const rawNext = Array.isArray(v) ? (v[0] ?? 5) : v
+                          const next = Math.max(2, Math.min(durationMax, rawNext))
+                          setAnimDuration(next)
+                          if (isScrollActive) {
+                            onChangeState?.({
+                              webScrollAutoDuration: false,
+                              webScrollDuration: next,
+                            })
+                          } else if (hasSocialVideo) {
+                            onChangeState?.({ socialVideoDuration: next })
+                          }
+                        }}
+                      />
+                    )}
                   </div>
-                )}
-
-                {(!isScrollActive || !animUseAutoDuration) && (
-                  <Slider
-                    min={2}
-                    max={20}
-                    step={0.5}
-                    disabled={busy !== null}
-                    value={[animDuration]}
-                    onValueChange={(v) => {
-                      const next = Array.isArray(v) ? (v[0] ?? 5) : v
-                      setAnimDuration(next)
-                      if (isScrollActive) {
-                        onChangeState?.({
-                          webScrollAutoDuration: false,
-                          webScrollDuration: next,
-                        })
-                      }
-                    }}
-                  />
-                )}
-              </div>
+                )
+              })()}
 
               {hasSocialVideo && (
                 <div className="flex items-center justify-between rounded-xl border border-border/70 bg-muted/20 px-3 py-2">
@@ -934,8 +975,8 @@ export function ExportDialog({
                 </Button>
               )}
             </DialogFooter>
-          </>
-        )}
+          </TabsContent>
+        </Tabs>
       </DialogContent>
     </Dialog>
   )

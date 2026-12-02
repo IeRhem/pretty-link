@@ -857,7 +857,7 @@ export function PreviewStage({
                 className="h-8 gap-1.5 rounded-lg px-2.5 text-xs font-semibold"
               >
                 <IconVideo className="size-3.5 text-primary" aria-hidden="true" />
-                <span>Export</span>
+                <span>Export Animation</span>
               </Button>
             )}
           </div>

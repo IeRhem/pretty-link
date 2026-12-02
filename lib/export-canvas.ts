@@ -95,32 +95,47 @@ function roundedRectPath(
 
 function tryLoadHtmlImage(
   src: string,
-  options: { crossOrigin?: string; referrerPolicy?: string; timeoutMs?: number } = {}
+  options: {
+    crossOrigin?: string
+    referrerPolicy?: string
+    timeoutMs?: number
+    signal?: AbortSignal
+  } = {}
 ): Promise<HTMLImageElement | null> {
   const timeoutMs = options.timeoutMs ?? 10_000
-  if (timeoutMs <= 0) return Promise.resolve(null)
+  if (timeoutMs <= 0 || options.signal?.aborted) return Promise.resolve(null)
   return new Promise((resolve) => {
     const img = new Image()
     if (options.crossOrigin) img.crossOrigin = options.crossOrigin
     if (options.referrerPolicy) img.referrerPolicy = options.referrerPolicy
-    const timer = setTimeout(() => resolve(null), timeoutMs)
-    img.onload = () => {
+    let settled = false
+    const finish = (result: HTMLImageElement | null) => {
+      if (settled) return
+      settled = true
       clearTimeout(timer)
-      resolve(img)
+      options.signal?.removeEventListener("abort", onAbort)
+      img.onload = null
+      img.onerror = null
+      if (!result) {
+        img.src = ""
+      }
+      resolve(result)
     }
-    img.onerror = () => {
-      clearTimeout(timer)
-      resolve(null)
-    }
+    const onAbort = () => finish(null)
+    const timer = setTimeout(() => finish(null), timeoutMs)
+    options.signal?.addEventListener("abort", onAbort, { once: true })
+    img.onload = () => finish(img)
+    img.onerror = () => finish(null)
     img.src = src
   })
 }
 
 async function loadImageSafe(
   src: string | null | undefined,
-  deadlineMs?: number
+  deadlineMs?: number,
+  signal?: AbortSignal
 ): Promise<HTMLImageElement | null> {
-  if (!src) return null
+  if (!src || signal?.aborted) return null
   const getRemainingMs = () =>
     deadlineMs !== undefined ? deadlineMs - Date.now() : undefined
 
@@ -141,8 +156,9 @@ async function loadImageSafe(
     const proxied = await tryLoadHtmlImage(src, {
       crossOrigin: "anonymous",
       timeoutMs: proxyTimeout,
+      signal,
     })
-    if (proxied) return proxied
+    if (proxied || signal?.aborted) return proxied
 
     if (hasDirect && direct) {
       const afterProxy = getRemainingMs()
@@ -151,6 +167,7 @@ async function loadImageSafe(
         crossOrigin: "anonymous",
         referrerPolicy: "no-referrer",
         timeoutMs: afterProxy ?? 8_000,
+        signal,
       })
     }
     return null
@@ -160,6 +177,7 @@ async function loadImageSafe(
     return tryLoadHtmlImage(src, {
       crossOrigin: "anonymous",
       timeoutMs: initialRemaining ?? 12_000,
+      signal,
     })
   }
 
@@ -175,17 +193,19 @@ async function loadImageSafe(
     const viaProxy = await tryLoadHtmlImage(proxied, {
       crossOrigin: "anonymous",
       timeoutMs: proxyTimeout,
+      signal,
     })
-    if (viaProxy) return viaProxy
+    if (viaProxy || signal?.aborted) return viaProxy
   }
 
-  if (hasDirect) {
+  if (hasDirect && !signal?.aborted) {
     const afterProxy = getRemainingMs()
     if (afterProxy !== undefined && afterProxy <= 0) return null
     return tryLoadHtmlImage(src, {
       crossOrigin: "anonymous",
       referrerPolicy: "no-referrer",
       timeoutMs: afterProxy ?? 8_000,
+      signal,
     })
   }
 
@@ -194,9 +214,10 @@ async function loadImageSafe(
 
 async function loadFaviconWithBudget(
   candidates: string[],
-  budgetMs = 3_500
+  budgetMs = 3_500,
+  signal?: AbortSignal
 ): Promise<HTMLImageElement | null> {
-  if (candidates.length === 0) return null
+  if (candidates.length === 0 || signal?.aborted) return null
   const deadlineMs = Date.now() + budgetMs
   const results: Array<HTMLImageElement | null | undefined> = Array(
     candidates.length
@@ -208,8 +229,11 @@ async function loadFaviconWithBudget(
       if (settled) return
       settled = true
       clearTimeout(timer)
+      signal?.removeEventListener("abort", onAbort)
       resolve(img)
     }
+    const onAbort = () => finish(null)
+    signal?.addEventListener("abort", onAbort, { once: true })
 
     const pickBestReady = (): HTMLImageElement | null => {
       for (const res of results) {
@@ -238,7 +262,7 @@ async function loadFaviconWithBudget(
     }, budgetMs)
 
     candidates.forEach((src, index) => {
-      void loadImageSafe(src, deadlineMs).then((img) => {
+      void loadImageSafe(src, deadlineMs, signal).then((img) => {
         results[index] = img
         tryAdvance()
       })
@@ -298,46 +322,126 @@ function drawCoverImage(
   ctx.drawImage(media, sx, sy, sw, sh, dx, dy, dw, dh)
 }
 
+function splitGraphemes(text: string): string[] {
+  if (typeof Intl !== "undefined" && typeof Intl.Segmenter === "function") {
+    const seg = new Intl.Segmenter(undefined, { granularity: "grapheme" })
+    return Array.from(seg.segment(text), (s) => s.segment)
+  }
+  return Array.from(text)
+}
+
 function wrapLines(
   ctx: CanvasRenderingContext2D,
   text: string,
   maxWidth: number,
   maxLines: number
 ): string[] {
-  const words = text.trim().split(/\s+/).filter(Boolean)
-  if (words.length === 0) return []
-  const lines: string[] = []
-  let current = words[0]!
+  const trimmed = text.trim()
+  if (!trimmed || maxLines <= 0 || maxWidth <= 0) return []
 
-  for (let i = 1; i < words.length; i++) {
-    const test = `${current} ${words[i]}`
-    if (ctx.measureText(test).width <= maxWidth) {
-      current = test
-    } else {
-      lines.push(current)
-      current = words[i]!
+  const words = trimmed.split(/\s+/).filter(Boolean)
+  if (words.length === 0) return []
+
+  const lines: string[] = []
+  let current = ""
+  let truncated = false
+
+  const pushLine = (line: string) => {
+    lines.push(line)
+  }
+
+  for (let wIdx = 0; wIdx < words.length; wIdx++) {
+    const word = words[wIdx]!
+    const candidate = current ? `${current} ${word}` : word
+
+    if (ctx.measureText(candidate).width <= maxWidth) {
+      current = candidate
+      continue
+    }
+
+    if (current) {
       if (lines.length === maxLines - 1) {
-        // Fill remaining words and truncate with ellipsis
-        for (let j = i + 1; j < words.length; j++) {
-          const next = `${current} ${words[j]}`
-          if (ctx.measureText(next + "…").width <= maxWidth) {
-            current = next
+        // Fill remaining space on the last line and truncate
+        const graphemes = splitGraphemes(` ${word}`)
+        for (const g of graphemes) {
+          if (ctx.measureText(current + g + "…").width <= maxWidth) {
+            current += g
           } else {
             break
           }
         }
-        if (i + 1 < words.length) {
-          while (current.length > 3 && ctx.measureText(current + "…").width > maxWidth) {
-            current = current.slice(0, -1)
-          }
-          current = current.trimEnd() + "…"
+        truncated = true
+        break
+      }
+      pushLine(current)
+      current = ""
+    }
+
+    // Word fits on a fresh line
+    if (ctx.measureText(word).width <= maxWidth) {
+      current = word
+      continue
+    }
+
+    // Long spaceless run (e.g., Japanese/CJK or long URL): break at grapheme boundaries
+    const graphemes = splitGraphemes(word)
+    let gIdx = 0
+    while (gIdx < graphemes.length) {
+      const isLastLine = lines.length === maxLines - 1
+      let chunk = ""
+      let chunkCount = 0
+      while (gIdx < graphemes.length) {
+        const nextChunk = chunk + graphemes[gIdx]!
+        if (ctx.measureText(nextChunk).width <= maxWidth || chunkCount === 0) {
+          chunk = nextChunk
+          chunkCount++
+          gIdx++
+        } else {
+          break
         }
-        lines.push(current)
-        return lines
+      }
+
+      if (isLastLine) {
+        const hasRemaining = gIdx < graphemes.length || wIdx < words.length - 1
+        if (hasRemaining) {
+          const chunkGraphemes = splitGraphemes(chunk)
+          while (
+            chunkGraphemes.length > 0 &&
+            ctx.measureText(chunkGraphemes.join("") + "…").width > maxWidth
+          ) {
+            chunkGraphemes.pop()
+          }
+          current = chunkGraphemes.join("")
+          truncated = true
+        } else {
+          current = chunk
+        }
+        break
+      }
+
+      if (gIdx < graphemes.length) {
+        pushLine(chunk)
+      } else {
+        current = chunk
       }
     }
+
+    if (truncated) break
   }
-  lines.push(current)
+
+  if (truncated) {
+    const graphemes = splitGraphemes(current.trimEnd())
+    while (
+      graphemes.length > 1 &&
+      ctx.measureText(graphemes.join("") + "…").width > maxWidth
+    ) {
+      graphemes.pop()
+    }
+    pushLine(graphemes.join("").trimEnd() + "…")
+  } else if (current) {
+    pushLine(current)
+  }
+
   return lines.slice(0, maxLines)
 }
 
@@ -2159,13 +2263,17 @@ async function drawWebMode(
       ? frameContext.preloaded.shotImg
       : await loadImageSafe(screenshotSrc)
   if (shotImg) {
+    const visibleViewH =
+      frameContext?.scrollProgress !== undefined
+        ? Math.max(20, Math.min(contentTop + viewH, height) - contentTop)
+        : viewH
     drawCoverImage(
       ctx,
       shotImg,
       fx,
       contentTop,
       fw,
-      viewH,
+      visibleViewH,
       frameContext?.scrollProgress ?? true
     )
   } else {
@@ -2342,13 +2450,17 @@ async function drawWebMode(
             ? await loadImageSafe(generatedMobileShotUrl)
             : null)) ?? shotImg
     if (mobileImg) {
+      const visibleMobileViewH =
+        frameContext?.scrollProgress !== undefined
+          ? Math.max(20, Math.min(mViewY + mViewH, height) - mViewY)
+          : mViewH
       drawCoverImage(
         ctx,
         mobileImg,
         mx,
         mViewY,
         mw,
-        mViewH,
+        visibleMobileViewH,
         frameContext?.scrollProgress ?? true
       )
     } else {
@@ -2610,7 +2722,7 @@ async function drawSocialMode(
     const innerW = Math.max(80, cardW - pad * 2)
     const avSize = Math.round(40 * scaleFactor)
     const headerH = avSize
-    const bioText = state.socialBio?.trim() || state.metadata?.postText?.trim() || ""
+    const bioText = state.socialBio?.trim() || ""
     ctx.font = `400 ${Math.round(12.5 * scaleFactor)}px "DM Sans", sans-serif`
     const bioLines = bioText ? wrapLines(ctx, bioText, innerW, 3) : []
     const bioStep = Math.round(17.5 * scaleFactor)
@@ -3600,7 +3712,8 @@ function drawSpotlightOverlay(
 }
 
 export async function preloadStudioAssets(
-  state: StudioState
+  state: StudioState,
+  signal?: AbortSignal
 ): Promise<StudioPreloadedAssets> {
   const bgSrc =
     state.backgroundType === "image" || state.backgroundType === "unsplash"
@@ -3626,20 +3739,58 @@ export async function preloadStudioAssets(
   const themedScreenshotUrl = state.metadata?.screenshotUrl
     ? `${state.metadata.screenshotUrl}${state.metadata.screenshotUrl.includes("?") ? "&" : "?"}theme=${isDarkChrome ? "dark" : "light"}${fullPageParam}`
     : null
-  const desktopShotSrc =
-    state.mode === "web" && state.webLayout !== "tab"
-      ? state.customScreenshotUrl ||
-        themedScreenshotUrl ||
-        state.metadata?.ogImageUrl ||
-        null
-      : null
-  const mobileShotSrc =
-    state.mode === "web" && state.webLayout === "duo"
-      ? state.customMobileScreenshotUrl ||
-        (state.metadata?.screenshotUrl
-          ? `${state.metadata.screenshotUrl}${state.metadata.screenshotUrl.includes("?") ? "&" : "?"}theme=${isDarkChrome ? "dark" : "light"}&viewport=mobile${fullPageParam}`
-          : null)
-      : null
+  const generatedMobileShotUrl = state.metadata?.screenshotUrl
+    ? `${state.metadata.screenshotUrl}${state.metadata.screenshotUrl.includes("?") ? "&" : "?"}theme=${isDarkChrome ? "dark" : "light"}&viewport=mobile${fullPageParam}`
+    : null
+
+  const loadImageCandidatesWithBudget = async (
+    candidates: string[],
+    totalBudgetMs: number
+  ): Promise<HTMLImageElement | null> => {
+    const chainDeadline = Date.now() + totalBudgetMs
+    for (let i = 0; i < candidates.length; i++) {
+      if (signal?.aborted) return null
+      const remaining = chainDeadline - Date.now()
+      if (remaining <= 0) return null
+      const candidatesLeft = candidates.length - i
+      const perCandidateBudget =
+        candidatesLeft === 1
+          ? remaining
+          : Math.min(
+              remaining,
+              Math.max(
+                1_500,
+                Math.floor(remaining * (candidatesLeft === 2 ? 0.65 : 0.55))
+              )
+            )
+      const img = await loadImageSafe(
+        candidates[i]!,
+        Date.now() + perCandidateBudget,
+        signal
+      )
+      if (img) return img
+    }
+    return null
+  }
+
+  const loadDesktopShot = async (): Promise<HTMLImageElement | null> => {
+    if (state.mode !== "web" || state.webLayout === "tab") return null
+    const candidates = [
+      state.customScreenshotUrl,
+      themedScreenshotUrl,
+      state.metadata?.ogImageUrl,
+    ].filter((v): v is string => Boolean(v))
+    return loadImageCandidatesWithBudget(candidates, 18_000)
+  }
+
+  const loadMobileShot = async (): Promise<HTMLImageElement | null> => {
+    if (state.mode !== "web" || state.webLayout !== "duo") return null
+    const candidates = [
+      state.customMobileScreenshotUrl,
+      generatedMobileShotUrl,
+    ].filter((v): v is string => Boolean(v))
+    return loadImageCandidatesWithBudget(candidates, 18_000)
+  }
 
   const avatarSrc =
     state.mode === "social"
@@ -3656,12 +3807,14 @@ export async function preloadStudioAssets(
 
   const [bgImg, faviconImg, shotImg, mobileShotImg, avatarImg, coverImg] =
     await Promise.all([
-      bgSrc ? loadImageSafe(bgSrc) : Promise.resolve(null),
-      needsFavicon ? loadFaviconWithBudget(faviconCandidates) : Promise.resolve(null),
-      desktopShotSrc ? loadImageSafe(desktopShotSrc) : Promise.resolve(null),
-      mobileShotSrc ? loadImageSafe(mobileShotSrc) : Promise.resolve(null),
-      avatarSrc ? loadImageSafe(avatarSrc) : Promise.resolve(null),
-      coverSrc ? loadImageSafe(coverSrc) : Promise.resolve(null),
+      bgSrc ? loadImageSafe(bgSrc, undefined, signal) : Promise.resolve(null),
+      needsFavicon
+        ? loadFaviconWithBudget(faviconCandidates, 3_500, signal)
+        : Promise.resolve(null),
+      loadDesktopShot(),
+      loadMobileShot(),
+      avatarSrc ? loadImageSafe(avatarSrc, undefined, signal) : Promise.resolve(null),
+      coverSrc ? loadImageSafe(coverSrc, undefined, signal) : Promise.resolve(null),
     ])
 
   return {

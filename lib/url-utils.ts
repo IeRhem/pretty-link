@@ -13,6 +13,159 @@ export function formatDisplayUrl(raw: string): string {
   return trimmed.replace(/^https?:\/\//i, "").replace(/\/+$/, "")
 }
 
+function parseIpv6Groups(raw: string): number[] | null {
+  const withoutZone = raw.split("%")[0] ?? ""
+  if (!withoutZone) return null
+
+  let addr = withoutZone
+  let trailingV4Groups: [number, number] | null = null
+
+  const lastColon = addr.lastIndexOf(":")
+  if (lastColon !== -1 && addr.slice(lastColon + 1).includes(".")) {
+    const v4Part = addr.slice(lastColon + 1)
+    const octets = v4Part.split(".").map((n) => Number(n))
+    if (
+      octets.length !== 4 ||
+      octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)
+    ) {
+      return null
+    }
+    trailingV4Groups = [
+      (octets[0]! << 8) | octets[1]!,
+      (octets[2]! << 8) | octets[3]!,
+    ]
+    addr = addr.slice(0, lastColon)
+    if (addr.endsWith(":")) {
+      // e.g. "::127.0.0.1" -> keep "::"
+      addr = `${addr}:`
+    }
+  }
+
+  const targetGroupCount = trailingV4Groups ? 6 : 8
+  const doubleColonParts = addr.split("::")
+  if (doubleColonParts.length > 2) return null
+
+  const parseSegment = (seg: string): number[] | null => {
+    if (!seg) return []
+    const parts = seg.split(":")
+    const nums: number[] = []
+    for (const part of parts) {
+      if (!/^[0-9a-f]{1,4}$/i.test(part)) return null
+      nums.push(parseInt(part, 16))
+    }
+    return nums
+  }
+
+  let groups: number[]
+  if (doubleColonParts.length === 2) {
+    const left = parseSegment(doubleColonParts[0]!)
+    const right = parseSegment(doubleColonParts[1]!)
+    if (!left || !right) return null
+    const missing = targetGroupCount - (left.length + right.length)
+    if (missing < 1) return null
+    groups = [...left, ...new Array<number>(missing).fill(0), ...right]
+  } else {
+    const parsed = parseSegment(addr)
+    if (!parsed || parsed.length !== targetGroupCount) return null
+    groups = parsed
+  }
+
+  if (trailingV4Groups) {
+    groups.push(trailingV4Groups[0], trailingV4Groups[1])
+  }
+  return groups.length === 8 ? groups : null
+}
+
+function isBlockedIpv4Octets(a: number, b: number): boolean {
+  if (a === 0) return true
+  if (a === 10) return true
+  if (a === 127) return true
+  if (a === 169 && b === 254) return true
+  if (a === 172 && b >= 16 && b <= 31) return true
+  if (a === 192 && b === 168) return true
+  if (a === 100 && b >= 64 && b <= 127) return true
+  if (a >= 224) return true
+  return false
+}
+
+function isBlockedIpv4(ip: string): boolean {
+  const parts = ip.split(".").map((n) => Number(n))
+  if (
+    parts.length !== 4 ||
+    parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)
+  ) {
+    return true
+  }
+  return isBlockedIpv4Octets(parts[0]!, parts[1]!)
+}
+
+function isBlockedIpv6(ip: string): boolean {
+  const groups = parseIpv6Groups(ip)
+  if (!groups) return true
+  const [g0, g1, g2, g3, g4, g5, g6, g7] = groups as [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ]
+
+  // Unspecified (::) and loopback (::1)
+  if (
+    g0 === 0 &&
+    g1 === 0 &&
+    g2 === 0 &&
+    g3 === 0 &&
+    g4 === 0 &&
+    g5 === 0 &&
+    g6 === 0 &&
+    (g7 === 0 || g7 === 1)
+  ) {
+    return true
+  }
+
+  // IPv4-mapped IPv6 (::ffff:0:0/96) — handles both dotted-quad and hex serialization
+  if (
+    g0 === 0 &&
+    g1 === 0 &&
+    g2 === 0 &&
+    g3 === 0 &&
+    g4 === 0 &&
+    g5 === 0xffff
+  ) {
+    return isBlockedIpv4Octets(g6 >>> 8, g6 & 0xff)
+  }
+
+  // IPv4-compatible IPv6 (::/96)
+  if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
+    return isBlockedIpv4Octets(g6 >>> 8, g6 & 0xff)
+  }
+
+  // NAT64 well-known prefix (64:ff9b::/96)
+  if (
+    g0 === 0x0064 &&
+    g1 === 0xff9b &&
+    g2 === 0 &&
+    g3 === 0 &&
+    g4 === 0 &&
+    g5 === 0
+  ) {
+    return isBlockedIpv4Octets(g6 >>> 8, g6 & 0xff)
+  }
+
+  // Link-local (fe80::/10)
+  if ((g0 & 0xffc0) === 0xfe80) return true
+  // Unique local (fc00::/7)
+  if ((g0 & 0xfe00) === 0xfc00) return true
+  // Multicast (ff00::/8)
+  if ((g0 & 0xff00) === 0xff00) return true
+
+  return false
+}
+
 function isPrivateOrBlockedHostname(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, "")
   if (!host) return true
@@ -29,17 +182,7 @@ function isPrivateOrBlockedHostname(hostname: string): boolean {
 
   // IPv6 checks
   if (host.includes(":")) {
-    if (host === "::" || host === "::1") return true
-    const lower = host.toLowerCase()
-    if (lower.startsWith("fe80:") || lower.startsWith("fc") || lower.startsWith("fd")) {
-      return true
-    }
-    // IPv4-mapped IPv6 e.g. ::ffff:127.0.0.1
-    const v4Match = lower.match(/::ffff:(\d+\.\d+\.\d+\.\d+)$/)
-    if (v4Match?.[1]) {
-      return isBlockedIpv4(v4Match[1])
-    }
-    return false
+    return isBlockedIpv6(host)
   }
 
   // Numeric IPv4 check
@@ -59,21 +202,13 @@ function isPrivateOrBlockedHostname(hostname: string): boolean {
   return false
 }
 
-function isBlockedIpv4(ip: string): boolean {
-  const parts = ip.split(".").map((n) => Number(n))
-  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
-    return true
+export function isPrivateOrBlockedIp(rawIp: string): boolean {
+  const ip = rawIp.trim().toLowerCase().replace(/^\[|\]$/g, "")
+  if (!ip) return true
+  if (ip.includes(":")) {
+    return isBlockedIpv6(ip)
   }
-  const [a, b] = parts
-  if (a === 0) return true
-  if (a === 10) return true
-  if (a === 127) return true
-  if (a === 169 && b === 254) return true
-  if (a === 172 && b >= 16 && b <= 31) return true
-  if (a === 192 && b === 168) return true
-  if (a === 100 && b >= 64 && b <= 127) return true
-  if (a >= 224) return true
-  return false
+  return isBlockedIpv4(ip)
 }
 
 export function validatePublicUrl(

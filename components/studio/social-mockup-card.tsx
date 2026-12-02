@@ -98,29 +98,44 @@ export function SocialMockupCard({
     generationKey: string
     urls: string[]
   }>({ generationKey, urls: [] })
-  const [failedVideoSrc, setFailedVideoSrc] = React.useState<string | null>(null)
+  const videoFailureKey = activeVideoSrc
+    ? `${previewGeneration}|${activeVideoSrc}`
+    : ""
+  const [failedVideoKey, setFailedVideoKey] = React.useState<string | null>(null)
   const [videoProgressState, setVideoProgressState] = React.useState<{
     src: string
     value: number
   }>({ src: "", value: 0 })
   const videoRef = React.useRef<HTMLVideoElement>(null)
+  const playAttemptRef = React.useRef(0)
 
-  const hasActiveVideo =
-    Boolean(activeVideoSrc) && failedVideoSrc !== activeVideoSrc
+  const videoFailed =
+    Boolean(videoFailureKey) && failedVideoKey === videoFailureKey
+  const hasActiveVideo = Boolean(activeVideoSrc) && !videoFailed
   const videoProgress =
     videoProgressState.src === activeVideoSrc ? videoProgressState.value : 0
 
   React.useEffect(() => {
     const el = videoRef.current
+    const attemptId = ++playAttemptRef.current
     if (!el || !hasActiveVideo) return
     el.muted = state.socialVideoMuted
     if (motionPlaying) {
-      el.play().catch(() => {
+      el.play().catch((err) => {
+        if (playAttemptRef.current !== attemptId) return
+        const isAutoplayBlocked =
+          err instanceof DOMException && err.name === "NotAllowedError"
+        if (!isAutoplayBlocked || el.muted) return
         el.muted = true
-        el.play().catch(() => {})
+        el.play().catch(() => {
+          // Ignore secondary failure or cancellation
+        })
       })
     } else {
       el.pause()
+    }
+    return () => {
+      playAttemptRef.current += 1
     }
   }, [hasActiveVideo, activeVideoSrc, motionPlaying, state.socialVideoMuted, state.socialCardStyle])
 
@@ -237,7 +252,7 @@ export function SocialMockupCard({
               })
             }
           }}
-          onError={() => setFailedVideoSrc(activeVideoSrc)}
+          onError={() => setFailedVideoKey(videoFailureKey)}
           className={cn("size-full object-cover", className)}
         />
       ) : coverSrc ? (
@@ -256,13 +271,19 @@ export function SocialMockupCard({
           className={cn("size-full", className)}
         />
       )}
+      {videoFailed && (
+        <div className="pointer-events-none absolute right-2 bottom-2 z-20 rounded-full bg-zinc-950/75 px-2.5 py-1 text-[10px] font-medium text-zinc-100 shadow-sm backdrop-blur-md">
+          {coverSrc
+            ? "Video preview unavailable — showing poster"
+            : "Video preview unavailable"}
+        </div>
+      )}
     </>
   )
 
   if (state.socialCardStyle === "post") {
     const isPostDark = state.socialCardTheme === "dark"
-    const postText =
-      state.socialBio?.trim() || state.metadata?.postText?.trim() || ""
+    const postText = state.socialBio?.trim() || ""
 
     return (
       <div className="flex size-full items-center justify-center p-4">
