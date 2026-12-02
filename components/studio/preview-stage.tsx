@@ -26,6 +26,7 @@ import {
   IconZoomOut,
 } from "@tabler/icons-react"
 import { MockupFrame } from "@/components/studio/mockup-frame"
+import { PrettyLinkLogo } from "@/components/studio/prettylink-logo"
 import { resolveActiveSocialVideoUrl } from "@/lib/motion-utils"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -380,9 +381,7 @@ export function PreviewStage({
         <header className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
             <div className="flex shrink-0 items-center gap-2 rounded-xl border border-border/80 bg-card/90 px-2.5 py-1.5 shadow-2xs backdrop-blur-md sm:px-3">
-              <span className="flex size-6 items-center justify-center rounded-lg bg-primary text-primary-foreground shadow-2xs">
-                <IconLink className="size-3.5" stroke={2.2} aria-hidden="true" />
-              </span>
+              <PrettyLinkLogo className="size-6 drop-shadow-2xs" />
               <span className="font-heading text-sm font-semibold tracking-tight">
                 PrettyLink
               </span>
