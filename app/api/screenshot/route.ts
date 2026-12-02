@@ -12,7 +12,7 @@ const VALID_RASTER_TYPES = new Set([
   "image/webp",
 ])
 
-const MAX_BYTES = 10 * 1024 * 1024 // 10 MB
+const MAX_BYTES = 15 * 1024 * 1024 // 15 MB
 const CACHE_MAX_BYTES = 5 * 1024 * 1024 // 5 MB
 const SCREENSHOT_CACHE_TTL_MS = 15 * 60 * 1000
 const SCREENSHOT_CACHE_MAX = 40
@@ -102,18 +102,23 @@ async function tryFetchRasterImage(
 async function tryMicrolink(
   targetUrl: string,
   colorScheme: "light" | "dark",
-  viewport: "desktop" | "mobile"
+  viewport: "desktop" | "mobile",
+  fullPage: boolean
 ) {
   const vpParams =
     viewport === "mobile"
       ? "viewport.width=390&viewport.height=844&viewport.isMobile=true"
       : "viewport.width=1280&viewport.height=900"
+  const fullPageParam = fullPage ? "&screenshot.fullPage=true" : ""
   const endpoint = `https://api.microlink.io/?url=${encodeURIComponent(
     targetUrl
-  )}&screenshot=true&meta=false&${vpParams}&colorScheme=${colorScheme}`
+  )}&screenshot=true&meta=false&${vpParams}&colorScheme=${colorScheme}${fullPageParam}`
 
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 10_000)
+  const timer = setTimeout(
+    () => controller.abort(),
+    fullPage ? 15_000 : 10_000
+  )
 
   try {
     const res = await fetch(endpoint, {
@@ -135,7 +140,10 @@ async function tryMicrolink(
     const check = validatePublicUrl(shotUrl)
     if (!check.ok) return null
 
-    return await tryFetchRasterImage(check.url.toString(), 8000)
+    return await tryFetchRasterImage(
+      check.url.toString(),
+      fullPage ? 12_000 : 8000
+    )
   } catch {
     return null
   } finally {
@@ -164,13 +172,16 @@ async function tryWordPressMshots(
 
 async function tryThumIo(
   targetUrl: string,
-  viewport: "desktop" | "mobile"
+  viewport: "desktop" | "mobile",
+  fullPage: boolean
 ) {
   if (viewport === "mobile") {
     return null
   }
-  const thumUrl = `https://image.thum.io/get/width/1280/crop/900/noanimate/${targetUrl}`
-  return tryFetchRasterImage(thumUrl, 8000)
+  const thumUrl = fullPage
+    ? `https://image.thum.io/get/width/1280/fullpage/noanimate/${targetUrl}`
+    : `https://image.thum.io/get/width/1280/crop/900/noanimate/${targetUrl}`
+  return tryFetchRasterImage(thumUrl, fullPage ? 14_000 : 8000)
 }
 
 export async function GET(request: NextRequest) {
@@ -181,6 +192,7 @@ export async function GET(request: NextRequest) {
     request.nextUrl.searchParams.get("viewport") === "mobile"
       ? "mobile"
       : "desktop"
+  const fullPage = request.nextUrl.searchParams.get("fullPage") === "true"
   if (!rawUrl) {
     return Response.json({ error: "Missing url parameter." }, { status: 400 })
   }
@@ -191,8 +203,9 @@ export async function GET(request: NextRequest) {
   }
 
   const targetUrl = check.url.toString()
-  const requestedCacheKey = `${targetUrl}|${colorScheme}|${viewport}`
-  const unthemedCacheKey = `${targetUrl}|unthemed|${viewport}`
+  const pageScope = fullPage ? "full" : "vp"
+  const requestedCacheKey = `${targetUrl}|${colorScheme}|${viewport}|${pageScope}`
+  const unthemedCacheKey = `${targetUrl}|unthemed|${viewport}|${pageScope}`
   const cached = getCachedScreenshot(requestedCacheKey)
   if (cached) {
     return new Response(cached.buffer.slice(0), {
@@ -206,7 +219,12 @@ export async function GET(request: NextRequest) {
     })
   }
 
-  const microlinkCapture = await tryMicrolink(targetUrl, colorScheme, viewport)
+  const microlinkCapture = await tryMicrolink(
+    targetUrl,
+    colorScheme,
+    viewport,
+    fullPage
+  )
   if (!microlinkCapture) {
     const cachedUnthemed = getCachedScreenshot(unthemedCacheKey)
     if (cachedUnthemed) {
@@ -224,13 +242,19 @@ export async function GET(request: NextRequest) {
 
   const fallbackCapture = microlinkCapture
     ? null
-    : ((await tryWordPressMshots(targetUrl, viewport)) ??
-      (await tryThumIo(targetUrl, viewport)))
+    : fullPage
+      ? await tryThumIo(targetUrl, viewport, true)
+      : ((await tryWordPressMshots(targetUrl, viewport)) ??
+        (await tryThumIo(targetUrl, viewport, false)))
   const captured = microlinkCapture ?? fallbackCapture
 
   if (!captured) {
     return Response.json(
-      { error: "Could not capture website screenshot." },
+      {
+        error: fullPage
+          ? "Could not capture full-page website screenshot."
+          : "Could not capture website screenshot.",
+      },
       { status: 502 }
     )
   }

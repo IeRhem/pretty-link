@@ -11,6 +11,7 @@ import {
 } from "@tabler/icons-react"
 import { QrCodeSvg } from "@/components/studio/qr-code-svg"
 import { SocialPlatformIcon } from "@/components/studio/social-platform-icon"
+import { resolveActiveSocialVideoUrl } from "@/lib/motion-utils"
 import { getFontStyleCssFamily } from "@/lib/presets"
 import { SOCIAL_PLATFORMS } from "@/lib/social-platforms"
 import type { StudioState } from "@/lib/studio-types"
@@ -70,11 +71,13 @@ export function SocialMockupCard({
   logicalWidth,
   logicalHeight,
   previewGeneration = 0,
+  motionPlaying = true,
 }: {
   state: StudioState
   logicalWidth: number
   logicalHeight: number
   previewGeneration?: number
+  motionPlaying?: boolean
 }) {
   const platform = SOCIAL_PLATFORMS[state.socialPlatform] ?? SOCIAL_PLATFORMS.custom
   const minDim = Math.min(logicalWidth, logicalHeight)
@@ -82,13 +85,59 @@ export function SocialMockupCard({
   const userScale = state.frameScale / 100
 
   const rawAvatarSrc = state.socialAvatarUrl || state.metadata?.avatarUrl || ""
-  const rawCoverSrc = state.socialCoverUrl || state.metadata?.coverUrl || ""
+  const rawCoverSrc =
+    state.socialCoverUrl ||
+    state.metadata?.videoPosterUrl ||
+    state.metadata?.postMediaImageUrl ||
+    state.metadata?.coverUrl ||
+    ""
+  const activeVideoSrc = resolveActiveSocialVideoUrl(state)
   const generationKey = `${previewGeneration}|${state.metadata?.fetchedAt ?? ""}|${state.url}|${rawAvatarSrc}|${rawCoverSrc}`
 
   const [failedState, setFailedState] = React.useState<{
     generationKey: string
     urls: string[]
   }>({ generationKey, urls: [] })
+  const videoFailureKey = activeVideoSrc
+    ? `${previewGeneration}|${activeVideoSrc}`
+    : ""
+  const [failedVideoKey, setFailedVideoKey] = React.useState<string | null>(null)
+  const [videoProgressState, setVideoProgressState] = React.useState<{
+    src: string
+    value: number
+  }>({ src: "", value: 0 })
+  const videoRef = React.useRef<HTMLVideoElement>(null)
+  const playAttemptRef = React.useRef(0)
+
+  const videoFailed =
+    Boolean(videoFailureKey) && failedVideoKey === videoFailureKey
+  const hasActiveVideo = Boolean(activeVideoSrc) && !videoFailed
+  const videoProgress =
+    videoProgressState.src === activeVideoSrc ? videoProgressState.value : 0
+
+  React.useEffect(() => {
+    const el = videoRef.current
+    const attemptId = ++playAttemptRef.current
+    if (!el || !hasActiveVideo) return
+    el.muted = state.socialVideoMuted
+    if (motionPlaying) {
+      el.play().catch((err) => {
+        if (playAttemptRef.current !== attemptId) return
+        const isAutoplayBlocked =
+          err instanceof DOMException && err.name === "NotAllowedError"
+        if (!isAutoplayBlocked || el.muted) return
+        el.muted = true
+        el.play().catch(() => {
+          // Ignore secondary failure or cancellation
+        })
+      })
+    } else {
+      el.pause()
+    }
+    return () => {
+      playAttemptRef.current += 1
+    }
+  }, [hasActiveVideo, activeVideoSrc, motionPlaying, state.socialVideoMuted, state.socialCardStyle])
 
   const activeFailedUrls =
     failedState.generationKey === generationKey ? failedState.urls : []
@@ -174,7 +223,39 @@ export function SocialMockupCard({
 
   const renderCoverBackdrop = (className?: string) => (
     <>
-      {coverSrc ? (
+      {hasActiveVideo ? (
+        <video
+          key={`${previewGeneration}:${activeVideoSrc}`}
+          ref={videoRef}
+          src={activeVideoSrc}
+          poster={coverSrc || undefined}
+          crossOrigin="anonymous"
+          playsInline
+          loop
+          muted={state.socialVideoMuted}
+          autoPlay={motionPlaying}
+          onLoadedMetadata={(e) => {
+            const v = e.currentTarget
+            if (v.duration > 0) {
+              setVideoProgressState({
+                src: activeVideoSrc,
+                value: v.currentTime / v.duration,
+              })
+            }
+          }}
+          onTimeUpdate={(e) => {
+            const v = e.currentTarget
+            if (v.duration > 0) {
+              setVideoProgressState({
+                src: activeVideoSrc,
+                value: v.currentTime / v.duration,
+              })
+            }
+          }}
+          onError={() => setFailedVideoKey(videoFailureKey)}
+          className={cn("size-full object-cover", className)}
+        />
+      ) : coverSrc ? (
         // eslint-disable-next-line @next/next/no-img-element
         <img
           key={`${generationKey}:${coverSrc}`}
@@ -190,8 +271,144 @@ export function SocialMockupCard({
           className={cn("size-full", className)}
         />
       )}
+      {videoFailed && (
+        <div className="pointer-events-none absolute right-2 bottom-2 z-20 rounded-full bg-zinc-950/75 px-2.5 py-1 text-[10px] font-medium text-zinc-100 shadow-sm backdrop-blur-md">
+          {coverSrc
+            ? "Video preview unavailable — showing poster"
+            : "Video preview unavailable"}
+        </div>
+      )}
     </>
   )
+
+  if (state.socialCardStyle === "post") {
+    const isPostDark = state.socialCardTheme === "dark"
+    const postText = state.socialBio?.trim() || ""
+
+    return (
+      <div className="flex size-full items-center justify-center p-4">
+        <div
+          style={{
+            transform: cardTransform,
+            boxShadow:
+              state.frameShadow > 0
+                ? `0 ${shadowY}px ${shadowBlur}px rgba(0, 0, 0, ${shadowAlpha})`
+                : "none",
+          }}
+          className={cn(
+            "w-[84%] max-w-97.5 overflow-hidden rounded-[24px] p-4 transition-transform",
+            !isPostDark
+              ? "bg-white text-zinc-950 ring-1 ring-black/8"
+              : "bg-[#111115] text-zinc-50 ring-1 ring-white/12"
+          )}
+        >
+          {/* Post Author Header */}
+          <div className="flex items-center gap-2.5">
+            {renderAvatar(
+              "size-10",
+              !isPostDark ? "ring-1 ring-black/8" : "ring-1 ring-white/12"
+            )}
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1">
+                <h2
+                  style={{ fontFamily: headingFontFamily }}
+                  className="truncate font-heading text-[14.5px] leading-tight font-bold tracking-tight"
+                >
+                  {state.socialDisplayName || "Olivia Rhye"}
+                </h2>
+                {state.socialVerified && (
+                  <IconRosetteDiscountCheckFilled
+                    className="size-3.5 shrink-0"
+                    style={{ color: platform.accent }}
+                  />
+                )}
+              </div>
+              <p className="truncate text-[11.5px] font-medium opacity-55">
+                {state.socialHandle || "@Oliviar_"}
+              </p>
+            </div>
+            {state.socialShowQr ? (
+              <QrCodeSvg
+                value={targetUrl}
+                className="size-10 shrink-0 rounded-xl p-1"
+              />
+            ) : (
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-zinc-500/12 px-2 py-1 text-[10px] font-semibold">
+                <SocialPlatformIcon
+                  platform={platform.id}
+                  className="size-3"
+                />
+                {platform.shortLabel}
+              </span>
+            )}
+          </div>
+
+          {/* Post Body Copy */}
+          {postText && (
+            <p className="mt-3 line-clamp-3 text-[12.5px] leading-relaxed opacity-85">
+              {postText}
+            </p>
+          )}
+
+          {/* 16:9 Media Frame */}
+          <div
+            className={cn(
+              "relative mt-3 aspect-video w-full overflow-hidden rounded-2xl ring-1",
+              !isPostDark ? "ring-black/8" : "ring-white/12"
+            )}
+          >
+            {renderCoverBackdrop()}
+            {hasActiveVideo && state.socialVideoShowProgress && (
+              <div className="pointer-events-none absolute inset-x-0 bottom-0 h-[3px] bg-white/30">
+                <div
+                  style={{
+                    width: `${Math.round(videoProgress * 100)}%`,
+                    backgroundColor: platform.accent,
+                  }}
+                  className="h-full transition-[width] duration-100"
+                />
+              </div>
+            )}
+          </div>
+
+          {/* Metrics Row */}
+          {stats.length > 0 && (
+            <div
+              className={cn(
+                "mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 border-t pt-2.5 text-[11px]",
+                !isPostDark ? "border-zinc-200/80" : "border-white/10"
+              )}
+            >
+              {stats.map((stat, idx) => (
+                <div key={`${stat.label}-${idx}`} className="flex items-center gap-1">
+                  <span className="font-bold tabular-nums">{stat.value}</span>
+                  <span className="opacity-60">{stat.label}</span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Footer CTA Row */}
+          <div
+            className={cn(
+              "mt-2.5 flex items-center justify-between gap-2 border-t pt-2.5",
+              !isPostDark ? "border-zinc-200/80" : "border-white/10"
+            )}
+          >
+            <span className="min-w-0 truncate font-mono text-[10.5px] opacity-55">
+              {displayUrl}
+            </span>
+            <span
+              style={{ backgroundColor: platform.accent }}
+              className="inline-flex shrink-0 items-center gap-1 rounded-full px-3 py-1 text-[10.5px] font-semibold text-white"
+            >
+              {state.socialCtaLabel || platform.defaultCta}
+            </span>
+          </div>
+        </div>
+      </div>
+    )
+  }
 
   if (state.socialCardStyle === "pill") {
     return (

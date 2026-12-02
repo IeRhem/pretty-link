@@ -3,7 +3,7 @@ import http from "node:http"
 import https from "node:https"
 import net from "node:net"
 import zlib from "node:zlib"
-import { validatePublicUrl } from "@/lib/url-utils"
+import { isPrivateOrBlockedIp, validatePublicUrl } from "@/lib/url-utils"
 
 try {
   dns.setDefaultResultOrder("ipv4first")
@@ -89,11 +89,26 @@ function createDecoderStream(
   throw new Error(`Unsupported content-encoding: ${enc}`)
 }
 
-function toResponseHeaders(rawHeaders: http.IncomingHttpHeaders): Headers {
+function toResponseHeaders(
+  rawHeaders: http.IncomingHttpHeaders,
+  preserveContentLength = false
+): Headers {
   const resHeaders = new Headers()
+  const encoding =
+    typeof rawHeaders["content-encoding"] === "string"
+      ? rawHeaders["content-encoding"].trim().toLowerCase()
+      : ""
+  const canKeepContentLength =
+    preserveContentLength && (!encoding || encoding === "identity")
+
   for (const [key, value] of Object.entries(rawHeaders)) {
     if (!value || key.startsWith(":")) continue
-    if (SKIPPED_RESPONSE_HEADERS.has(key.toLowerCase())) continue
+    const lowerKey = key.toLowerCase()
+    if (SKIPPED_RESPONSE_HEADERS.has(lowerKey)) {
+      if (!(canKeepContentLength && lowerKey === "content-length")) {
+        continue
+      }
+    }
 
     try {
       if (Array.isArray(value)) {
@@ -110,14 +125,80 @@ function toResponseHeaders(rawHeaders: http.IncomingHttpHeaders): Headers {
   return resHeaders
 }
 
+interface PinnedAddress {
+  address: string
+  family: 4 | 6
+}
+
+async function resolveAndPinPublicAddress(
+  hostname: string,
+  timeoutMs: number
+): Promise<PinnedAddress> {
+  const cleanHost = hostname.replace(/^\[|\]$/g, "")
+  const literalFamily = net.isIP(cleanHost)
+  if (literalFamily === 4 || literalFamily === 6) {
+    if (isPrivateOrBlockedIp(cleanHost)) {
+      throw new Error("Private, loopback, or local addresses cannot be fetched.")
+    }
+    return { address: cleanHost, family: literalFamily }
+  }
+
+  if (timeoutMs <= 0) {
+    throw new Error(`Upstream request timed out during DNS lookup for ${cleanHost}`)
+  }
+
+  let timer: ReturnType<typeof setTimeout> | null = null
+  const lookupPromise = dns.promises.lookup(cleanHost, {
+    all: true,
+    verbatim: false,
+  })
+  // Prevent unhandled rejection if the timeout wins the race before DNS settles
+  lookupPromise.catch(() => {})
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`Upstream request timed out after ${timeoutMs}ms`))
+    }, timeoutMs)
+  })
+
+  let records: dns.LookupAddress[]
+  try {
+    records = await Promise.race([lookupPromise, timeoutPromise])
+  } finally {
+    if (timer !== null) clearTimeout(timer)
+  }
+
+  if (!records || records.length === 0) {
+    throw new Error(`Could not resolve hostname: ${cleanHost}`)
+  }
+
+  for (const record of records) {
+    if (isPrivateOrBlockedIp(record.address)) {
+      throw new Error("Target hostname resolved to a private or blocked address.")
+    }
+  }
+
+  const preferred =
+    records.find((r) => r.family === 4) ?? records[0]!
+  return {
+    address: preferred.address,
+    family: preferred.family === 6 ? 6 : 4,
+  }
+}
+
 function nodeGetRequest(
   url: URL,
   headers: Record<string, string>,
   timeoutMs: number,
   maxBytes = DEFAULT_MAX_BYTES,
-  stream = false
+  stream = false,
+  preserveContentLength = false,
+  abortOnMaxBytes = false,
+  pinned?: PinnedAddress
 ): Promise<Response> {
   const client = url.protocol === "http:" ? http : https
+  const hasAcceptEncoding = Object.keys(headers).some(
+    (k) => k.toLowerCase() === "accept-encoding"
+  )
 
   return new Promise<Response>((resolve, reject) => {
     let settled = false
@@ -132,17 +213,36 @@ function nodeGetRequest(
       reject(err instanceof Error ? err : new Error(String(err)))
     }
 
+    const pinnedLookup: http.RequestOptions["lookup"] = pinned
+      ? (_hostname, options, callback) => {
+          if (
+            typeof options === "object" &&
+            options !== null &&
+            "all" in options &&
+            options.all
+          ) {
+            callback(null, [{ address: pinned.address, family: pinned.family }])
+          } else {
+            callback(null, pinned.address, pinned.family)
+          }
+        }
+      : undefined
+
+    const requestOptions: https.RequestOptions = {
+      method: "GET",
+      headers: {
+        ...(hasAcceptEncoding ? {} : { "accept-encoding": "gzip, deflate, br" }),
+        ...headers,
+      },
+      family: pinned ? pinned.family : 4,
+      lookup: pinnedLookup,
+      timeout: timeoutMs,
+      ...(url.protocol === "https:" ? { servername: url.hostname } : {}),
+    }
+
     const req = client.request(
       url,
-      {
-        method: "GET",
-        headers: {
-          "accept-encoding": "gzip, deflate, br",
-          ...headers,
-        },
-        family: 4,
-        timeout: timeoutMs,
-      },
+      requestOptions,
       (res) => {
         const status = res.statusCode ?? 500
         if (status < 200 || status > 599) {
@@ -151,7 +251,7 @@ function nodeGetRequest(
           return
         }
 
-        const resHeaders = toResponseHeaders(res.headers)
+        const resHeaders = toResponseHeaders(res.headers, preserveContentLength)
         const isNullBodyOrRedirect =
           status === 204 ||
           status === 205 ||
@@ -268,15 +368,33 @@ function nodeGetRequest(
                 const buf = typeof chunk === "string" ? Buffer.from(chunk) : chunk
                 const remaining = maxBytes - decodedBytes
                 if (remaining <= 0) {
+                  if (abortOnMaxBytes && buf.byteLength > 0) {
+                    abortStream(
+                      new Error("Upstream response exceeds maximum allowed size.")
+                    )
+                  } else {
+                    closeCleanly()
+                  }
+                  return
+                }
+
+                if (buf.byteLength > remaining) {
+                  if (abortOnMaxBytes) {
+                    abortStream(
+                      new Error("Upstream response exceeds maximum allowed size.")
+                    )
+                    return
+                  }
+                  const bounded = buf.subarray(0, remaining)
+                  decodedBytes += bounded.byteLength
+                  controller.enqueue(new Uint8Array(bounded))
                   closeCleanly()
                   return
                 }
 
-                if (buf.byteLength >= remaining) {
-                  const bounded =
-                    buf.byteLength > remaining ? buf.subarray(0, remaining) : buf
-                  decodedBytes += bounded.byteLength
-                  controller.enqueue(new Uint8Array(bounded))
+                if (buf.byteLength === remaining && !abortOnMaxBytes) {
+                  decodedBytes += buf.byteLength
+                  controller.enqueue(new Uint8Array(buf))
                   closeCleanly()
                   return
                 }
@@ -388,12 +506,16 @@ export async function safePublicFetch(
     timeoutMs?: number
     maxBytes?: number
     stream?: boolean
+    preserveContentLength?: boolean
+    abortOnMaxBytes?: boolean
   } = {}
 ): Promise<{ response: Response; finalUrl: URL }> {
   const {
     timeoutMs = 9000,
     maxBytes = DEFAULT_MAX_BYTES,
     stream = false,
+    preserveContentLength = false,
+    abortOnMaxBytes = false,
     headers: initHeaders,
   } = init
   const headers = new Headers(initHeaders)
@@ -414,12 +536,25 @@ export async function safePublicFetch(
       throw new Error(check.error)
     }
 
+    const hopDeadline = Date.now() + timeoutMs
+    const pinned = await resolveAndPinPublicAddress(
+      check.url.hostname,
+      timeoutMs
+    )
+    const remainingMs = hopDeadline - Date.now()
+    if (remainingMs <= 0) {
+      throw new Error(`Upstream request timed out after ${timeoutMs}ms`)
+    }
+
     const res = await nodeGetRequest(
       check.url,
       baseHeaders,
-      timeoutMs,
+      remainingMs,
       maxBytes,
-      stream
+      stream,
+      preserveContentLength,
+      abortOnMaxBytes,
+      pinned
     )
 
     if (res.status >= 300 && res.status < 400) {

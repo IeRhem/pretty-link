@@ -6,10 +6,10 @@ import { useSearchParams } from "next/navigation"
 import {
   IconArrowUpRight,
   IconDownload,
-  IconLink,
   IconSparkles,
 } from "@tabler/icons-react"
 import { MockupFrame } from "@/components/studio/mockup-frame"
+import { PrettyLinkLogo } from "@/components/studio/prettylink-logo"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
@@ -66,9 +66,7 @@ export function ShareView() {
           href="/"
           className="flex shrink-0 items-center gap-2 rounded-xl border border-border/80 bg-card/90 px-3 py-1.5 shadow-2xs"
         >
-          <span className="flex size-6 items-center justify-center rounded-lg bg-primary text-primary-foreground">
-            <IconLink className="size-3.5" stroke={2.2} />
-          </span>
+          <PrettyLinkLogo className="size-6 drop-shadow-2xs" />
           <span className="font-heading text-sm font-semibold">PrettyLink</span>
         </Link>
 

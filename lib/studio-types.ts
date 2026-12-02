@@ -44,7 +44,22 @@ export type CornerIconPosition = "top-left" | "top-center" | "top-right"
 export type CalloutPosition = "top-left" | "top-center" | "top-right"
 export type FontStyleId = "instrument" | "geist" | "mono" | "editorial"
 
-export type SocialCardStyle = "glass" | "elevated" | "browser" | "pill" | "bento"
+export type SocialCardStyle =
+  | "glass"
+  | "elevated"
+  | "browser"
+  | "pill"
+  | "bento"
+  | "post"
+export type ScrollMotionMode = "down-up" | "down-loop" | "down-once"
+export type ScrollEasingMode = "smooth" | "linear"
+export type ScrollSpeedPreset = "slow" | "normal" | "fast"
+export type AnimatedExportFormat =
+  | "webp-anim"
+  | "gif"
+  | "apng"
+  | "mp4"
+  | "webm"
 export type SocialPlatformId =
   | "x"
   | "github"
@@ -110,6 +125,14 @@ export interface LinkMetadata {
   detectedPlatform: SocialPlatformId
   handle: string | null
   metrics: string | null
+  isPost?: boolean
+  postText?: string | null
+  postMediaImageUrl?: string | null
+  videoUrl?: string | null
+  videoPosterUrl?: string | null
+  videoWidth?: number | null
+  videoHeight?: number | null
+  videoDuration?: number | null
   fetchedAt: string
 }
 
@@ -156,6 +179,14 @@ export interface StudioState {
   webShowQr: boolean
   customScreenshotUrl: string
   customMobileScreenshotUrl: string
+  webScrollEnabled: boolean
+  webScrollDuration: number
+  webScrollAutoDuration: boolean
+  webScrollSpeed: ScrollSpeedPreset
+  webScrollStartPct: number
+  webScrollEndPct: number
+  webScrollMode: ScrollMotionMode
+  webScrollEasing: ScrollEasingMode
 
   // Spotlight Focus overlay
   showSpotlight: boolean
@@ -208,6 +239,10 @@ export interface StudioState {
   socialCoverUrl: string
   socialVerified: boolean
   socialShowQr: boolean
+  socialVideoUrl: string
+  socialVideoDuration: number
+  socialVideoMuted: boolean
+  socialVideoShowProgress: boolean
 
   // Live metadata snapshot
   metadata: LinkMetadata | null
@@ -252,6 +287,14 @@ export const DEFAULT_STUDIO_STATE: StudioState = {
   webShowQr: false,
   customScreenshotUrl: "",
   customMobileScreenshotUrl: "",
+  webScrollEnabled: false,
+  webScrollDuration: 5,
+  webScrollAutoDuration: true,
+  webScrollSpeed: "normal",
+  webScrollStartPct: 0,
+  webScrollEndPct: 100,
+  webScrollMode: "down-once",
+  webScrollEasing: "smooth",
 
   showSpotlight: false,
   spotlightX: 50,
@@ -309,6 +352,10 @@ export const DEFAULT_STUDIO_STATE: StudioState = {
   socialCoverUrl: "",
   socialVerified: true,
   socialShowQr: false,
+  socialVideoUrl: "",
+  socialVideoDuration: 6,
+  socialVideoMuted: true,
+  socialVideoShowProgress: true,
 
   metadata: null,
 }
