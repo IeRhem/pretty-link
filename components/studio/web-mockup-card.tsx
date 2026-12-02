@@ -19,12 +19,6 @@ import {
   computeScrollProgress,
 } from "@/lib/motion-utils"
 import { getFontStyleCssFamily } from "@/lib/presets"
-import {
-  computeTrimmedRecordingDurationSec,
-  fetchScrollRecording,
-  selectRecordedFrameIndex,
-  type ClientScrollRecording,
-} from "@/lib/scroll-recording-client"
 import type { StudioState } from "@/lib/studio-types"
 import { formatDisplayUrl, normalizeUrl, validatePublicUrl } from "@/lib/url-utils"
 import { cn } from "@/lib/utils"
@@ -620,81 +614,6 @@ export function PosterOverlays({
   )
 }
 
-function RecordedScrollCanvas({
-  recording,
-  frameIndex,
-  className,
-}: {
-  recording: ClientScrollRecording
-  frameIndex: number
-  className?: string
-}) {
-  const canvasRef = React.useRef<HTMLCanvasElement>(null)
-  const drawnRef = React.useRef<{
-    rec: ClientScrollRecording | null
-    idx: number
-  }>({ rec: null, idx: -1 })
-  const targetRef = React.useRef({ recording, frameIndex })
-  const busyRef = React.useRef(false)
-
-  React.useEffect(() => {
-    targetRef.current = { recording, frameIndex }
-    let cancelled = false
-
-    const drawFrame = async () => {
-      if (busyRef.current || cancelled) return
-      busyRef.current = true
-      try {
-        while (!cancelled) {
-          const { recording: rec, frameIndex: idx } = targetRef.current
-          if (
-            drawnRef.current.rec === rec &&
-            drawnRef.current.idx === idx
-          ) {
-            break
-          }
-          const frame = rec.frames[idx]
-          const canvas = canvasRef.current
-          if (!frame || !canvas) break
-
-          const bmp = await createImageBitmap(frame.blob).catch(() => null)
-          if (!bmp) break
-          try {
-            if (cancelled) break
-            if (canvas.width !== bmp.width || canvas.height !== bmp.height) {
-              canvas.width = bmp.width
-              canvas.height = bmp.height
-            }
-            const ctx = canvas.getContext("2d")
-            if (ctx) {
-              ctx.clearRect(0, 0, canvas.width, canvas.height)
-              ctx.drawImage(bmp, 0, 0)
-            }
-            drawnRef.current = { rec, idx }
-          } finally {
-            bmp.close()
-          }
-        }
-      } finally {
-        busyRef.current = false
-      }
-    }
-
-    void drawFrame()
-    return () => {
-      cancelled = true
-    }
-  }, [recording, frameIndex])
-
-  return (
-    <canvas
-      ref={canvasRef}
-      aria-hidden="true"
-      className={className}
-    />
-  )
-}
-
 export function WebMockupCard({
   state,
   logicalWidth,
@@ -704,10 +623,8 @@ export function WebMockupCard({
   motionPlaying = true,
   scrollScrubPct = null,
   scrollPlaybackNonce = 0,
-  scrollRecordRefreshNonce = 0,
   onAutoDurationChange,
   onScrollEnded,
-  onRecordingStatusChange,
 }: {
   state: StudioState
   logicalWidth: number
@@ -717,10 +634,8 @@ export function WebMockupCard({
   motionPlaying?: boolean
   scrollScrubPct?: number | null
   scrollPlaybackNonce?: number
-  scrollRecordRefreshNonce?: number
   onAutoDurationChange?: (sec: number | null) => void
   onScrollEnded?: (ended: boolean) => void
-  onRecordingStatusChange?: (recording: boolean) => void
 }) {
   const failureScopeKey = `${previewGeneration}|${state.metadata?.fetchedAt ?? ""}|${state.url}`
   const [loadedSrc, setLoadedSrc] = React.useState<string | null>(null)
@@ -734,20 +649,8 @@ export function WebMockupCard({
     width: number
     height: number
   } | null>(null)
-  const [rawScrollT, setRawScrollT] = React.useState(0)
+  const [scrollProgress, setScrollProgress] = React.useState(0)
   const scrollElapsedRef = React.useRef(0)
-  const [desktopRecState, setDesktopRecState] = React.useState<{
-    key: string
-    recording: ClientScrollRecording | null
-    done: boolean
-  }>({ key: "", recording: null, done: false })
-  const [mobileRecState, setMobileRecState] = React.useState<{
-    key: string
-    recording: ClientScrollRecording | null
-    done: boolean
-  }>({ key: "", recording: null, done: false })
-  const desktopRefreshSentRef = React.useRef(scrollRecordRefreshNonce)
-  const mobileRefreshSentRef = React.useRef(scrollRecordRefreshNonce)
   const [failedState, setFailedState] = React.useState<{
     scopeKey: string
     urls: string[]
@@ -813,96 +716,6 @@ export function WebMockupCard({
   const isGlassChrome = state.chromeTheme === "glass"
   const fullPageParam = scrollActive ? "&fullPage=true" : ""
 
-  const recTheme: "light" | "dark" = isDarkChrome ? "dark" : "light"
-  const shouldUseLiveRecording = Boolean(
-    scrollActive && !state.customScreenshotUrl && liveIframeUrl
-  )
-  const desktopRecKey = shouldUseLiveRecording
-    ? `${liveIframeUrl}|${recTheme}|desktop|${state.webScrollSpeed}|${scrollRecordRefreshNonce}`
-    : ""
-  const mobileRecKey =
-    shouldUseLiveRecording &&
-    state.webLayout === "duo" &&
-    !state.customMobileScreenshotUrl
-      ? `${liveIframeUrl}|${recTheme}|mobile|${state.webScrollSpeed}|${scrollRecordRefreshNonce}`
-      : ""
-
-  React.useEffect(() => {
-    if (!desktopRecKey || !liveIframeUrl) return
-    const controller = new AbortController()
-    const forceRefresh =
-      scrollRecordRefreshNonce > desktopRefreshSentRef.current
-    desktopRefreshSentRef.current = scrollRecordRefreshNonce
-
-    void fetchScrollRecording({
-      url: liveIframeUrl,
-      theme: recTheme,
-      viewport: "desktop",
-      speed: state.webScrollSpeed,
-      refresh: forceRefresh,
-      signal: controller.signal,
-    }).then((rec) => {
-      if (controller.signal.aborted) return
-      setDesktopRecState({ key: desktopRecKey, recording: rec, done: true })
-    })
-
-    return () => controller.abort()
-  }, [
-    desktopRecKey,
-    liveIframeUrl,
-    recTheme,
-    state.webScrollSpeed,
-    scrollRecordRefreshNonce,
-  ])
-
-  React.useEffect(() => {
-    if (!mobileRecKey || !liveIframeUrl) return
-    const controller = new AbortController()
-    const forceRefresh =
-      scrollRecordRefreshNonce > mobileRefreshSentRef.current
-    mobileRefreshSentRef.current = scrollRecordRefreshNonce
-
-    void fetchScrollRecording({
-      url: liveIframeUrl,
-      theme: recTheme,
-      viewport: "mobile",
-      speed: state.webScrollSpeed,
-      refresh: forceRefresh,
-      signal: controller.signal,
-    }).then((rec) => {
-      if (controller.signal.aborted) return
-      setMobileRecState({ key: mobileRecKey, recording: rec, done: true })
-    })
-
-    return () => controller.abort()
-  }, [
-    mobileRecKey,
-    liveIframeUrl,
-    recTheme,
-    state.webScrollSpeed,
-    scrollRecordRefreshNonce,
-  ])
-
-  const activeDesktopRecording =
-    desktopRecKey && desktopRecState.key === desktopRecKey
-      ? desktopRecState.recording
-      : null
-  const activeMobileRecording =
-    mobileRecKey && mobileRecState.key === mobileRecKey
-      ? mobileRecState.recording
-      : null
-  const isRecordingDesktop =
-    Boolean(desktopRecKey) &&
-    (desktopRecState.key !== desktopRecKey || !desktopRecState.done)
-  const isRecordingMobile =
-    Boolean(mobileRecKey) &&
-    (mobileRecState.key !== mobileRecKey || !mobileRecState.done)
-  const isRecordingAny = isRecordingDesktop || isRecordingMobile
-
-  React.useEffect(() => {
-    onRecordingStatusChange?.(isRecordingAny)
-  }, [isRecordingAny, onRecordingStatusChange])
-
   const themedScreenshotUrl = React.useMemo(() => {
     const raw = state.metadata?.screenshotUrl
     if (!raw) return null
@@ -946,14 +759,6 @@ export function WebMockupCard({
     activeImage && imgNaturalSize?.src === activeImage ? imgNaturalSize : null
 
   const autoDurationSec = React.useMemo(() => {
-    if (activeDesktopRecording) {
-      return computeTrimmedRecordingDurationSec(
-        activeDesktopRecording,
-        state.webScrollStartPct,
-        state.webScrollEndPct,
-        state.webScrollMode
-      )
-    }
     return computeAutoScrollDurationSec({
       naturalWidth: activeNat?.width ?? viewportSize.width,
       naturalHeight: activeNat?.height ?? viewportSize.height * 2,
@@ -965,7 +770,6 @@ export function WebMockupCard({
       speed: state.webScrollSpeed,
     })
   }, [
-    activeDesktopRecording,
     activeNat,
     viewportSize.width,
     viewportSize.height,
@@ -989,7 +793,6 @@ export function WebMockupCard({
   }, [
     scrollActive,
     scrollPlaybackNonce,
-    activeDesktopRecording,
     state.webScrollMode,
     state.webScrollEasing,
     state.webScrollAutoDuration,
@@ -1003,7 +806,7 @@ export function WebMockupCard({
 
   React.useEffect(() => {
     if (!scrollActive) {
-      const rafReset = requestAnimationFrame(() => setRawScrollT(0))
+      const rafReset = requestAnimationFrame(() => setScrollProgress(0))
       return () => cancelAnimationFrame(rafReset)
     }
     if (scrollScrubPct !== null && scrollScrubPct !== undefined) {
@@ -1025,7 +828,15 @@ export function WebMockupCard({
           ? Math.min(1, scrollElapsedRef.current / durationMs)
           : (scrollElapsedRef.current % durationMs) / durationMs
 
-      setRawScrollT(rawT)
+      setScrollProgress(
+        computeScrollProgress(
+          rawT,
+          state.webScrollMode,
+          state.webScrollEasing,
+          state.webScrollStartPct,
+          state.webScrollEndPct
+        )
+      )
 
       if (state.webScrollMode === "down-once" && rawT >= 1) {
         onScrollEnded?.(true)
@@ -1040,10 +851,12 @@ export function WebMockupCard({
     scrollActive,
     scrollScrubPct,
     scrollPlaybackNonce,
-    activeDesktopRecording,
     motionPlaying,
     effectiveDurationSec,
     state.webScrollMode,
+    state.webScrollEasing,
+    state.webScrollStartPct,
+    state.webScrollEndPct,
     onScrollEnded,
   ])
 
@@ -1051,31 +864,7 @@ export function WebMockupCard({
     ? 0
     : scrollScrubPct !== null && scrollScrubPct !== undefined
       ? Math.max(0, Math.min(1, scrollScrubPct / 100))
-      : computeScrollProgress(
-          rawScrollT,
-          state.webScrollMode,
-          state.webScrollEasing,
-          state.webScrollStartPct,
-          state.webScrollEndPct
-        )
-  const desktopRecordedFrameIdx = activeDesktopRecording
-    ? selectRecordedFrameIndex(activeDesktopRecording, {
-        playProgress01: rawScrollT,
-        startPct: state.webScrollStartPct,
-        endPct: state.webScrollEndPct,
-        mode: state.webScrollMode,
-        scrubPct: scrollScrubPct,
-      })
-    : 0
-  const mobileRecordedFrameIdx = activeMobileRecording
-    ? selectRecordedFrameIndex(activeMobileRecording, {
-        playProgress01: rawScrollT,
-        startPct: state.webScrollStartPct,
-        endPct: state.webScrollEndPct,
-        mode: state.webScrollMode,
-        scrubPct: scrollScrubPct,
-      })
-    : 0
+      : scrollProgress
   const imageReady = Boolean(activeImage) && loadedSrc === activeImage
   const isIframeMounted = Boolean(
     liveIframeUrl &&
@@ -1939,7 +1728,7 @@ export function WebMockupCard({
           const p = effectiveScrollProgress
 
           let scrollImgStyle: React.CSSProperties | undefined
-          if (scrollActive && !activeDesktopRecording && activeNat) {
+          if (scrollActive && activeNat) {
             if (maxScrollPx > 4) {
               scrollImgStyle = {
                 transform: `translate3d(0, ${-Math.round(maxScrollPx * p)}px, 0)`,
@@ -1981,19 +1770,11 @@ export function WebMockupCard({
           )
         })()}
 
-        {activeDesktopRecording && scrollActive && (
-          <RecordedScrollCanvas
-            recording={activeDesktopRecording}
-            frameIndex={desktopRecordedFrameIdx}
-            className="pointer-events-none absolute inset-0 z-[15] size-full object-cover object-top"
-          />
-        )}
-
-        {(showLoadingHint || isRecordingAny) && (
+        {showLoadingHint && (
           <>
             <div className="pointer-events-none absolute inset-x-0 top-0 z-20 h-0.5 animate-pulse bg-primary" />
             <div className="pointer-events-none absolute right-2.5 bottom-2.5 z-20 rounded-full bg-zinc-950/75 px-2.5 py-1 text-[10px] font-medium text-zinc-100 shadow-sm backdrop-blur-md">
-              {isRecordingDesktop ? "Recording live site scroll…" : "Loading preview…"}
+              Loading preview…
             </div>
           </>
         )}
@@ -2089,7 +1870,7 @@ export function WebMockupCard({
             const mMaxScroll = Math.max(0, mRenderedH - mobileViewportSize.height)
             const p = effectiveScrollProgress
             let mStyle: React.CSSProperties | undefined
-            if (scrollActive && !activeMobileRecording && mNat) {
+            if (scrollActive && mNat) {
               if (mMaxScroll > 4) {
                 mStyle = {
                   transform: `translate3d(0, ${-Math.round(mMaxScroll * p)}px, 0)`,
@@ -2127,14 +1908,6 @@ export function WebMockupCard({
               />
             )
           })()}
-
-          {activeMobileRecording && scrollActive && (
-            <RecordedScrollCanvas
-              recording={activeMobileRecording}
-              frameIndex={mobileRecordedFrameIdx}
-              className="pointer-events-none absolute inset-0 z-[15] size-full object-cover object-top"
-            />
-          )}
         </div>
 
         {/* Bottom Home Indicator Bar */}

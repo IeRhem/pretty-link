@@ -148,9 +148,7 @@ export function StudioWorkspace() {
   const [motionPlaying, setMotionPlaying] = React.useState(true)
   const [scrollScrubPct, setScrollScrubPct] = React.useState<number | null>(null)
   const [scrollPlaybackNonce, setScrollPlaybackNonce] = React.useState(0)
-  const [scrollRecordRefreshNonce, setScrollRecordRefreshNonce] = React.useState(0)
   const [scrollReachedEnd, setScrollReachedEnd] = React.useState(false)
-  const [isRecordingScroll, setIsRecordingScroll] = React.useState(false)
   const [autoScrollDurationSec, setAutoScrollDurationSec] = React.useState<
     number | null
   >(null)
@@ -1525,13 +1523,6 @@ export function StudioWorkspace() {
     setScrollPlaybackNonce((n) => n + 1)
   }, [])
 
-  const handleReRecordScroll = React.useCallback(() => {
-    setScrollScrubPct(null)
-    setScrollReachedEnd(false)
-    setMotionPlaying(true)
-    setScrollRecordRefreshNonce((n) => n + 1)
-  }, [])
-
   const handleToggleMotionPlaying = React.useCallback(() => {
     if (scrollReachedEnd) {
       handleReplayMotion()
@@ -1592,11 +1583,9 @@ export function StudioWorkspace() {
             motionPlaying={motionPlaying}
             autoScrollDurationSec={autoScrollDurationSec}
             scrollReachedEnd={scrollReachedEnd}
-            isRecordingScroll={isRecordingScroll}
             scrollScrubPct={scrollScrubPct}
             onScrollScrubChange={setScrollScrubPct}
             onReplayMotion={handleReplayMotion}
-            onReRecordScroll={handleReRecordScroll}
             onToggleMotionPlaying={handleToggleMotionPlaying}
             onOpenAnimatedExport={() => {
               if (isCompactViewport && mobileMenuOpen) {
@@ -1633,11 +1622,9 @@ export function StudioWorkspace() {
           onToggleMotionPlaying={handleToggleMotionPlaying}
           scrollScrubPct={scrollScrubPct}
           scrollPlaybackNonce={scrollPlaybackNonce}
-          scrollRecordRefreshNonce={scrollRecordRefreshNonce}
           scrollReachedEnd={scrollReachedEnd}
           onAutoDurationChange={setAutoScrollDurationSec}
           onScrollEnded={setScrollReachedEnd}
-          onRecordingStatusChange={setIsRecordingScroll}
           onReplayMotion={handleReplayMotion}
           drawerId={drawerId}
           mobileMenuOpen={mobileMenuOpen}

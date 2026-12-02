@@ -15,14 +15,8 @@ import {
   resolveActiveSocialVideoUrl,
 } from "@/lib/motion-utils"
 import { resolveAspectDimensions } from "@/lib/presets"
-import {
-  computeTrimmedRecordingDurationSec,
-  fetchScrollRecording,
-  selectRecordedFrameIndex,
-  type ClientScrollRecording,
-} from "@/lib/scroll-recording-client"
 import type { AnimatedExportFormat, StudioState } from "@/lib/studio-types"
-import { formatDisplayUrl, normalizeUrl } from "@/lib/url-utils"
+import { formatDisplayUrl } from "@/lib/url-utils"
 
 export interface AnimatedExportProgress {
   phase: "preparing" | "rendering" | "encoding"
@@ -227,65 +221,16 @@ export async function exportAnimatedStudioBlob(
   const activeVideoUrl =
     state.mode === "social" ? resolveActiveSocialVideoUrl(state) : ""
   const hasSocialVideo = Boolean(activeVideoUrl)
-  const shouldRecordLiveWeb =
-    state.mode === "web" &&
-    state.webScrollEnabled &&
-    state.webLayout !== "tab" &&
-    !state.customScreenshotUrl &&
-    Boolean(normalizeUrl(state.url))
 
-  if (shouldRecordLiveWeb) {
-    options.onProgress?.({
-      phase: "preparing",
-      progress: 0.08,
-      label: "Recording live site scroll…",
-    })
-  }
-
-  const recTheme: "light" | "dark" =
-    state.chromeTheme === "dark" ? "dark" : "light"
-
-  const [preloaded, videoElement, desktopRecording, mobileRecording] =
-    await Promise.all([
-      preloadStudioAssets(state),
-      hasSocialVideo
-        ? loadVideoElement(activeVideoUrl, options.signal)
-        : Promise.resolve(null),
-      shouldRecordLiveWeb
-        ? fetchScrollRecording({
-            url: state.url,
-            theme: recTheme,
-            viewport: "desktop",
-            speed: state.webScrollSpeed,
-            signal: options.signal,
-          })
-        : Promise.resolve<ClientScrollRecording | null>(null),
-      shouldRecordLiveWeb &&
-      state.webLayout === "duo" &&
-      !state.customMobileScreenshotUrl
-        ? fetchScrollRecording({
-            url: state.url,
-            theme: recTheme,
-            viewport: "mobile",
-            speed: state.webScrollSpeed,
-            signal: options.signal,
-          })
-        : Promise.resolve<ClientScrollRecording | null>(null),
-    ])
+  const [preloaded, videoElement] = await Promise.all([
+    preloadStudioAssets(state),
+    hasSocialVideo
+      ? loadVideoElement(activeVideoUrl, options.signal)
+      : Promise.resolve(null),
+  ])
 
   let audioCtx: AudioContext | null = null
   let captureStream: MediaStream | null = null
-  const cachedBitmaps: {
-    desktopIdx: number
-    desktopBmp: ImageBitmap | null
-    mobileIdx: number
-    mobileBmp: ImageBitmap | null
-  } = {
-    desktopIdx: -1,
-    desktopBmp: null,
-    mobileIdx: -1,
-    mobileBmp: null,
-  }
   const renderCanvas = document.createElement("canvas")
   const outputCanvas = needsEvenCrop
     ? document.createElement("canvas")
@@ -324,77 +269,20 @@ export async function exportAnimatedStudioBlob(
         Math.min(fallbackDuration, rawVideoDuration, 15)
       )
     } else if (useAutoScrollDuration) {
-      if (desktopRecording) {
-        effectiveDurationSec = computeTrimmedRecordingDurationSec(
-          desktopRecording,
-          state.webScrollStartPct,
-          state.webScrollEndPct,
-          state.webScrollMode
-        )
-      } else {
-        const vp = getWebViewportDimensions(state)
-        const shot = preloaded.shotImg
-        effectiveDurationSec = computeAutoScrollDurationSec({
-          naturalWidth: shot?.naturalWidth ?? vp.width,
-          naturalHeight: shot?.naturalHeight ?? vp.height * 2,
-          viewportWidth: vp.width,
-          viewportHeight: vp.height,
-          startPct: state.webScrollStartPct,
-          endPct: state.webScrollEndPct,
-          mode: state.webScrollMode,
-          speed: state.webScrollSpeed,
-        })
-      }
+      const vp = getWebViewportDimensions(state)
+      const shot = preloaded.shotImg
+      effectiveDurationSec = computeAutoScrollDurationSec({
+        naturalWidth: shot?.naturalWidth ?? vp.width,
+        naturalHeight: shot?.naturalHeight ?? vp.height * 2,
+        viewportWidth: vp.width,
+        viewportHeight: vp.height,
+        startPct: state.webScrollStartPct,
+        endPct: state.webScrollEndPct,
+        mode: state.webScrollMode,
+        speed: state.webScrollSpeed,
+      })
     } else {
       effectiveDurationSec = Math.max(1, Math.min(fallbackDuration, 20))
-    }
-
-    const resolveRecordedFrameBitmaps = async (
-      t: number
-    ): Promise<{
-      webFrameImage: ImageBitmap | null
-      webMobileFrameImage: ImageBitmap | null
-    }> => {
-      if (desktopRecording && desktopRecording.frames.length > 0) {
-        const idx = selectRecordedFrameIndex(desktopRecording, {
-          playProgress01: t,
-          startPct: state.webScrollStartPct,
-          endPct: state.webScrollEndPct,
-          mode: state.webScrollMode,
-        })
-        if (idx !== cachedBitmaps.desktopIdx) {
-          const frame = desktopRecording.frames[idx]
-          const nextBmp = frame
-            ? await createImageBitmap(frame.blob).catch(() => null)
-            : null
-          cachedBitmaps.desktopBmp?.close()
-          cachedBitmaps.desktopBmp = nextBmp
-          cachedBitmaps.desktopIdx = idx
-        }
-      }
-
-      if (mobileRecording && mobileRecording.frames.length > 0) {
-        const mIdx = selectRecordedFrameIndex(mobileRecording, {
-          playProgress01: t,
-          startPct: state.webScrollStartPct,
-          endPct: state.webScrollEndPct,
-          mode: state.webScrollMode,
-        })
-        if (mIdx !== cachedBitmaps.mobileIdx) {
-          const mFrame = mobileRecording.frames[mIdx]
-          const nextMBmp = mFrame
-            ? await createImageBitmap(mFrame.blob).catch(() => null)
-            : null
-          cachedBitmaps.mobileBmp?.close()
-          cachedBitmaps.mobileBmp = nextMBmp
-          cachedBitmaps.mobileIdx = mIdx
-        }
-      }
-
-      return {
-        webFrameImage: cachedBitmaps.desktopBmp,
-        webMobileFrameImage: cachedBitmaps.mobileBmp,
-      }
     }
 
     const isPlayOnce =
@@ -420,11 +308,8 @@ export async function exportAnimatedStudioBlob(
       }
 
       // Draw frame 0 before starting captureStream
-      const initFrames = await resolveRecordedFrameBitmaps(0)
       const initContext: StudioFrameContext = {
         preloaded,
-        webFrameImage: initFrames.webFrameImage,
-        webMobileFrameImage: initFrames.webMobileFrameImage,
         scrollProgress:
           state.mode === "web" && state.webScrollEnabled
             ? computeScrollProgress(
@@ -510,11 +395,8 @@ export async function exportAnimatedStudioBlob(
         const elapsed = performance.now() - startTime
         const t = Math.min(1, elapsed / durationMs)
 
-        const liveFrames = await resolveRecordedFrameBitmaps(t)
         const frameContext: StudioFrameContext = {
           preloaded,
-          webFrameImage: liveFrames.webFrameImage,
-          webMobileFrameImage: liveFrames.webMobileFrameImage,
           scrollProgress:
             state.mode === "web" && state.webScrollEnabled
               ? computeScrollProgress(
@@ -595,11 +477,8 @@ export async function exportAnimatedStudioBlob(
         await seekVideoTo(videoElement, targetTime)
       }
 
-      const liveFrames = await resolveRecordedFrameBitmaps(t)
       const frameContext: StudioFrameContext = {
         preloaded,
-        webFrameImage: liveFrames.webFrameImage,
-        webMobileFrameImage: liveFrames.webMobileFrameImage,
         scrollProgress:
           state.mode === "web" && state.webScrollEnabled
             ? computeScrollProgress(
@@ -688,10 +567,6 @@ export async function exportAnimatedStudioBlob(
       mimeType: finalBlob.type,
     }
   } finally {
-    cachedBitmaps.desktopBmp?.close()
-    cachedBitmaps.desktopBmp = null
-    cachedBitmaps.mobileBmp?.close()
-    cachedBitmaps.mobileBmp = null
     if (captureStream) {
       for (const track of captureStream.getTracks()) {
         track.stop()

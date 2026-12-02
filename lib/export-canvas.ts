@@ -48,16 +48,8 @@ export interface StudioPreloadedAssets {
   coverImg?: HTMLImageElement | null
 }
 
-export type DrawableMediaSource =
-  | HTMLImageElement
-  | HTMLVideoElement
-  | ImageBitmap
-  | HTMLCanvasElement
-
 export interface StudioFrameContext {
   scrollProgress?: number
-  webFrameImage?: DrawableMediaSource | null
-  webMobileFrameImage?: DrawableMediaSource | null
   videoElement?: HTMLVideoElement | null
   videoProgress?: number
   preloaded?: StudioPreloadedAssets
@@ -256,7 +248,7 @@ async function loadFaviconWithBudget(
 
 function drawCoverImage(
   ctx: CanvasRenderingContext2D,
-  media: DrawableMediaSource,
+  media: HTMLImageElement | HTMLVideoElement,
   dx: number,
   dy: number,
   dw: number,
@@ -266,15 +258,11 @@ function drawCoverImage(
   const natW =
     media instanceof HTMLVideoElement
       ? media.videoWidth
-      : media instanceof HTMLImageElement
-        ? media.naturalWidth
-        : media.width
+      : media.naturalWidth
   const natH =
     media instanceof HTMLVideoElement
       ? media.videoHeight
-      : media instanceof HTMLImageElement
-        ? media.naturalHeight
-        : media.height
+      : media.naturalHeight
   if (natW <= 0 || natH <= 0) return
 
   const imgRatio = natW / Math.max(1, natH)
@@ -2166,22 +2154,11 @@ async function drawWebMode(
     state.metadata?.ogImageUrl ||
     null
 
-  const shotImg = frameContext?.webFrameImage
-    ? null
-    : frameContext?.preloaded?.shotImg !== undefined
+  const shotImg =
+    frameContext?.preloaded?.shotImg !== undefined
       ? frameContext.preloaded.shotImg
       : await loadImageSafe(screenshotSrc)
-  if (frameContext?.webFrameImage) {
-    drawCoverImage(
-      ctx,
-      frameContext.webFrameImage,
-      fx,
-      contentTop,
-      fw,
-      viewH,
-      true
-    )
-  } else if (shotImg) {
+  if (shotImg) {
     drawCoverImage(
       ctx,
       shotImg,
@@ -2355,23 +2332,16 @@ async function drawWebMode(
     const generatedMobileShotUrl = state.metadata?.screenshotUrl
       ? `${state.metadata.screenshotUrl}${state.metadata.screenshotUrl.includes("?") ? "&" : "?"}theme=${isDarkChrome ? "dark" : "light"}&viewport=mobile${fullPageParam}`
       : null
-    const mobileMedia = frameContext?.webMobileFrameImage ?? null
-    const mobileImg = mobileMedia
-      ? null
-      : (frameContext?.preloaded?.mobileShotImg !== undefined
-          ? frameContext.preloaded.mobileShotImg
-          : (state.customMobileScreenshotUrl
-              ? await loadImageSafe(state.customMobileScreenshotUrl)
-              : null) ??
-            (generatedMobileShotUrl
-              ? await loadImageSafe(generatedMobileShotUrl)
-              : null)) ??
-        shotImg ??
-        frameContext?.webFrameImage ??
-        null
-    if (mobileMedia) {
-      drawCoverImage(ctx, mobileMedia, mx, mViewY, mw, mViewH, true)
-    } else if (mobileImg) {
+    const mobileImg =
+      (frameContext?.preloaded?.mobileShotImg !== undefined
+        ? frameContext.preloaded.mobileShotImg
+        : (state.customMobileScreenshotUrl
+            ? await loadImageSafe(state.customMobileScreenshotUrl)
+            : null) ??
+          (generatedMobileShotUrl
+            ? await loadImageSafe(generatedMobileShotUrl)
+            : null)) ?? shotImg
+    if (mobileImg) {
       drawCoverImage(
         ctx,
         mobileImg,
@@ -2379,7 +2349,7 @@ async function drawWebMode(
         mViewY,
         mw,
         mViewH,
-        frameContext?.webFrameImage ? true : (frameContext?.scrollProgress ?? true)
+        frameContext?.scrollProgress ?? true
       )
     } else {
       ctx.fillStyle = isDarkChrome ? "#0B0B0E" : "#FFFFFF"

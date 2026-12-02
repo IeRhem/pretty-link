@@ -63,11 +63,9 @@ export function PreviewStage({
   onToggleMotionPlaying,
   scrollScrubPct = null,
   scrollPlaybackNonce = 0,
-  scrollRecordRefreshNonce = 0,
   scrollReachedEnd = false,
   onAutoDurationChange,
   onScrollEnded,
-  onRecordingStatusChange,
   onReplayMotion,
   drawerId,
   mobileMenuOpen = false,
@@ -99,11 +97,9 @@ export function PreviewStage({
   onToggleMotionPlaying?: () => void
   scrollScrubPct?: number | null
   scrollPlaybackNonce?: number
-  scrollRecordRefreshNonce?: number
   scrollReachedEnd?: boolean
   onAutoDurationChange?: (sec: number | null) => void
   onScrollEnded?: (ended: boolean) => void
-  onRecordingStatusChange?: (recording: boolean) => void
   onReplayMotion?: () => void
   drawerId?: string
   mobileMenuOpen?: boolean
@@ -628,10 +624,8 @@ export function PreviewStage({
           motionPlaying={motionPlaying}
           scrollScrubPct={scrollScrubPct}
           scrollPlaybackNonce={scrollPlaybackNonce}
-          scrollRecordRefreshNonce={scrollRecordRefreshNonce}
           onAutoDurationChange={onAutoDurationChange}
           onScrollEnded={onScrollEnded}
-          onRecordingStatusChange={onRecordingStatusChange}
           zoomMultiplier={zoom}
           maxWidthPx={580}
           maxHeightPx={540}

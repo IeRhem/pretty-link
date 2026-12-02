@@ -114,11 +114,9 @@ export function ControlSidebar({
   motionPlaying = true,
   autoScrollDurationSec = null,
   scrollReachedEnd = false,
-  isRecordingScroll = false,
   scrollScrubPct = null,
   onScrollScrubChange,
   onReplayMotion,
-  onReRecordScroll,
   onToggleMotionPlaying,
   onOpenAnimatedExport,
   onUploadSocialVideo,
@@ -139,11 +137,9 @@ export function ControlSidebar({
   motionPlaying?: boolean
   autoScrollDurationSec?: number | null
   scrollReachedEnd?: boolean
-  isRecordingScroll?: boolean
   scrollScrubPct?: number | null
   onScrollScrubChange?: (pct: number | null) => void
   onReplayMotion?: () => void
-  onReRecordScroll?: () => void
   onToggleMotionPlaying?: () => void
   onOpenAnimatedExport?: () => void
   onUploadSocialVideo?: (file: File) => void
@@ -820,32 +816,6 @@ export function ControlSidebar({
 
                           {state.webScrollEnabled && (
                             <div className="space-y-2.5 pt-1">
-                              {!state.customScreenshotUrl &&
-                                (isRecordingScroll || onReRecordScroll) && (
-                                  <div className="flex items-center justify-between gap-2 rounded-lg border border-border/60 bg-background/50 px-2 py-1 text-[10.5px]">
-                                    {isRecordingScroll ? (
-                                      <span className="inline-flex items-center gap-1.5 font-medium text-primary">
-                                        <Spinner className="size-3" />
-                                        Recording live site scroll…
-                                      </span>
-                                    ) : (
-                                      <span className="text-muted-foreground">
-                                        Live scroll recording ready
-                                      </span>
-                                    )}
-                                    {onReRecordScroll && (
-                                      <button
-                                        type="button"
-                                        disabled={isRecordingScroll}
-                                        onClick={onReRecordScroll}
-                                        className="font-semibold text-primary transition-opacity hover:underline disabled:opacity-45"
-                                      >
-                                        Re-record
-                                      </button>
-                                    )}
-                                  </div>
-                                )}
-
                               <div className="space-y-1">
                                 <Label className="text-[10.5px] text-muted-foreground">
                                   Motion Style

@@ -13,10 +13,6 @@ export function formatDisplayUrl(raw: string): string {
   return trimmed.replace(/^https?:\/\//i, "").replace(/\/+$/, "")
 }
 
-export function isPrivateOrBlockedAddress(hostOrIp: string): boolean {
-  return isPrivateOrBlockedHostname(hostOrIp)
-}
-
 function isPrivateOrBlockedHostname(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, "")
   if (!host) return true
